@@ -8,7 +8,7 @@ The project reads Hall-effect travel telemetry from the vendor HID interface. On
 
 **Требования:** Windows 10/11 x64 и отдельно установленный ViGEmBus 1.22.0. Rust, Cargo, Visual Studio Build Tools и Node.js для обычного использования не нужны.
 
-Открой [GitHub Actions](https://github.com/gogottigo/type68-control-center/actions/workflows/bootstrap.yml), выбери успешный запуск **Windows build and release**, затем внизу блока Summary скачай artifact `Type68-ControlCenter-v0.5.4-win-x64`. Распакуй вложенный ZIP целиком и запусти `Type68-ControlCenter.cmd`. Перед первым запуском отдельно установи ViGEmBus 1.22.0 по ссылке из `README-RU-START.md`.
+Открой [GitHub Actions](https://github.com/gogottigo/type68-control-center/actions/workflows/bootstrap.yml), выбери успешный запуск **Windows build and release**, затем скачай artifact `Type68-ControlCenter-v0.5.4-win-x64` из блока Summary. Распакуй ZIP один раз и запусти **`Type68-ControlCenter.exe`**. Это графический запускатель панели. `target/release/type68-driver.exe` — внутренний backend, его не нужно запускать вручную. Альтернативный запуск через `Type68-ControlCenter.cmd` тоже поддерживается. Перед первым запуском отдельно установи ViGEmBus 1.22.0 по ссылке из `README-RU-START.md`.
 
 Пошаговая инструкция, информация о системном перехвате назначенных клавиш и устранение типичных проблем находятся в `README-RU-START.md`.
 
