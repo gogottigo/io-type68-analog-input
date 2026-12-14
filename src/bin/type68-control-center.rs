@@ -75,7 +75,7 @@ fn launch_control_center() -> Result<(), String> {
     let _ = fs::write(
         logs_dir.join("launcher.path.log"),
         format!(
-            "Executable: {}\\nGUI script: {}\\nPowerShell: {}\\nWorking directory: {}\\n",
+            "Executable: {}\nGUI script: {}\nPowerShell: {}\nWorking directory: {}\n",
             executable.display(), script.display(), powershell.display(), package_dir.display()
         ),
     );
