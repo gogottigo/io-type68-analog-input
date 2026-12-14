@@ -13,7 +13,9 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 }
 
 $Exe = Join-Path $Root 'target\release\type68-driver.exe'
-if (-not (Test-Path $Exe)) { throw "Release executable not found: $Exe" }
+$LauncherExe = Join-Path $Root 'target\release\type68-control-center.exe'
+if (-not (Test-Path $Exe)) { throw "Backend executable not found: $Exe" }
+if (-not (Test-Path $LauncherExe)) { throw "GUI launcher executable not found: $LauncherExe" }
 
 $Dist = Join-Path $Root 'dist'
 $PackageName = "Type68-ControlCenter-v$Version-win-x64"
@@ -28,6 +30,7 @@ $ProfilesDir = Join-Path $PackageDir 'profiles'
 New-Item -ItemType Directory -Force -Path $RuntimeExeDir, $ProfilesDir | Out-Null
 
 Copy-Item $Exe (Join-Path $RuntimeExeDir 'type68-driver.exe')
+Copy-Item $LauncherExe (Join-Path $PackageDir 'Type68-ControlCenter.exe')
 Copy-Item (Join-Path $Root 'Type68-ControlCenter.ps1') $PackageDir
 Copy-Item (Join-Path $Root 'Type68-ControlCenter.cmd') $PackageDir
 Copy-Item (Join-Path $Root 'README-RU-START.md') $PackageDir
