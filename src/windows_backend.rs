@@ -156,7 +156,9 @@ fn stream_axes(
     let mut left_axes = DirectionalAxes::with_mapping(options.analog_map);
     left_axes.set_external_key_state_tracking(options.block_analog_keys);
     let mut right_axes = DirectionalAxes::with_mapping(gamepad::DEFAULT_RIGHT_STICK_MAP);
-    right_axes.set_external_key_state_tracking(options.block_analog_keys);
+    // Right-stick travel is accepted directly from Hall telemetry. The keyboard
+    // hook only suppresses ordinary arrow-key input; it must not gate RX/RY.
+    right_axes.set_external_key_state_tracking(false);
     let mut last_left_axes = (0, 0);
     let mut last_right_axes = (0, 0);
     let mut button_states = [false; XboxControl::COUNT];
@@ -204,32 +206,34 @@ fn stream_axes(
                 let right_slot = if options.right_stick_enabled {
                     analog_key_slot(frame.key_index, gamepad::DEFAULT_RIGHT_STICK_MAP).map(|slot| slot + 4)
                 } else { None };
-                let configured_slot = left_slot.or(right_slot);
                 let frame_key_states = if options.block_analog_keys { analog_key_states() } else { [true; 8] };
-                let accept_frame = !options.block_analog_keys
-                    || configured_slot.map(|slot| frame_key_states[slot]).unwrap_or(false);
+                // The left stick retains the existing Windows key-state guard.
+                // The right stick is driven by sensor telemetry itself, so a
+                // hook/scan-code mismatch cannot silently discard arrow travel.
+                let accept_left_frame = left_slot
+                    .map(|slot| !options.block_analog_keys || frame_key_states[slot])
+                    .unwrap_or(false);
+                let accept_right_frame = right_slot.is_some();
 
-                if accept_frame {
-                    if left_slot.is_some() {
-                        if let Some((x, y)) = left_axes.update_with_socd(frame, options.deadzone_raw, options.full_stroke_raw, options.socd_mode) {
-                            if options.trace_axes && last_left_axes != (x, y) {
-                                println!("LEFT AXIS input_index={} stroke={:.2} mm -> X={} Y={} (XInput Y={})", frame.key_index, frame.stroke_mm(), x, y, -y);
-                            }
-                            if last_left_axes != (x, y) {
-                                update_gamepad(pad, (x, y), last_right_axes, &button_states, &trigger_values)?;
-                                last_left_axes = (x, y);
-                            }
+                if accept_left_frame {
+                    if let Some((x, y)) = left_axes.update_with_socd(frame, options.deadzone_raw, options.full_stroke_raw, options.socd_mode) {
+                        if options.trace_axes && last_left_axes != (x, y) {
+                            println!("LEFT AXIS input_index={} stroke={:.2} mm -> X={} Y={} (XInput Y={})", frame.key_index, frame.stroke_mm(), x, y, -y);
+                        }
+                        if last_left_axes != (x, y) {
+                            update_gamepad(pad, (x, y), last_right_axes, &button_states, &trigger_values)?;
+                            last_left_axes = (x, y);
                         }
                     }
-                    if right_slot.is_some() {
-                        if let Some((x, y)) = right_axes.update_with_socd(frame, options.deadzone_raw, options.full_stroke_raw, options.socd_mode) {
-                            if options.trace_axes && last_right_axes != (x, y) {
-                                println!("RIGHT AXIS input_index={} stroke={:.2} mm -> RX={} RY={} (XInput RY={})", frame.key_index, frame.stroke_mm(), x, y, -y);
-                            }
-                            if last_right_axes != (x, y) {
-                                update_gamepad(pad, last_left_axes, (x, y), &button_states, &trigger_values)?;
-                                last_right_axes = (x, y);
-                            }
+                }
+                if accept_right_frame {
+                    if let Some((x, y)) = right_axes.update_with_socd(frame, options.deadzone_raw, options.full_stroke_raw, options.socd_mode) {
+                        if options.trace_axes && last_right_axes != (x, y) {
+                            println!("RIGHT AXIS input_index={} stroke={:.2} mm -> RX={} RY={} (XInput RY={})", frame.key_index, frame.stroke_mm(), x, y, -y);
+                        }
+                        if last_right_axes != (x, y) {
+                            update_gamepad(pad, last_left_axes, (x, y), &button_states, &trigger_values)?;
+                            last_right_axes = (x, y);
                         }
                     }
                 }
@@ -269,16 +273,6 @@ fn stream_axes(
                     if options.trace_axes { println!("LEFT AXIS key-up -> X={} Y={} (XInput Y={})", x, y, -y); }
                 }
             }
-            if options.right_stick_enabled {
-                let right_key_states: [bool; 8] = std::array::from_fn(|slot| if slot < 4 { key_states[slot + 4] } else { false });
-                if let Some((x, y)) = right_axes.clear_released_keys_with_socd(right_key_states, options.deadzone_raw, options.socd_mode) {
-                    if last_right_axes != (x, y) {
-                        update_gamepad(pad, last_left_axes, (x, y), &button_states, &trigger_values)?;
-                        last_right_axes = (x, y);
-                        if options.trace_axes { println!("RIGHT AXIS key-up -> RX={} RY={} (XInput RY={})", x, y, -y); }
-                    }
-                }
-            }
             last_key_states = key_states;
         } else {
             if let Some((x, y)) = left_axes.expire_stale_with_socd(now, options.deadzone_raw, options.socd_mode) {
@@ -288,13 +282,17 @@ fn stream_axes(
                     last_left_axes = (x, y);
                 }
             }
-            if options.right_stick_enabled {
-                if let Some((x, y)) = right_axes.expire_stale_with_socd(now, options.deadzone_raw, options.socd_mode) {
-                    if options.trace_axes && last_right_axes != (x, y) { println!("RIGHT AXIS stale-timeout -> RX={} RY={} (XInput RY={})", x, y, -y); }
-                    if last_right_axes != (x, y) {
-                        update_gamepad(pad, last_left_axes, (x, y), &button_states, &trigger_values)?;
-                        last_right_axes = (x, y);
-                    }
+        }
+
+        // Right-stick state is watchdog-managed independently of the left-key
+        // hook. Release telemetry normally centers the axis immediately; the
+        // timeout is a fallback if the firmware does not send a zero sample.
+        if options.right_stick_enabled {
+            if let Some((x, y)) = right_axes.expire_stale_with_socd(now, options.deadzone_raw, options.socd_mode) {
+                if options.trace_axes && last_right_axes != (x, y) { println!("RIGHT AXIS stale-timeout -> RX={} RY={} (XInput RY={})", x, y, -y); }
+                if last_right_axes != (x, y) {
+                    update_gamepad(pad, last_left_axes, (x, y), &button_states, &trigger_values)?;
+                    last_right_axes = (x, y);
                 }
             }
         }
