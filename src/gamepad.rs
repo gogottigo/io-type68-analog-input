@@ -57,6 +57,19 @@ pub fn is_analog_index_in(index: u8, mapping: [u8; 4]) -> bool {
     mapping.contains(&index)
 }
 
+
+/// A telemetry sample is accepted only for a configured direction. When the
+/// Windows hook owns key lifetime, the corresponding physical key must still
+/// be down; this rejects delayed Hall samples after KeyUp.
+pub fn directional_frame_allowed(
+    slot: Option<usize>,
+    block_analog_keys: bool,
+    key_states: [bool; 8],
+) -> bool {
+    slot.map(|slot| !block_analog_keys || key_states.get(slot).copied().unwrap_or(false))
+        .unwrap_or(false)
+}
+
 #[derive(Debug, Clone)]
 pub struct DirectionalAxes {
     // Configured firmware key indices in order: Forward, Left, Backward, Right.
@@ -655,6 +668,45 @@ mod tests {
             None
         );
         assert_eq!(axes.current_axes(30), (0, -AXIS_MAX));
+    }
+
+    #[test]
+    fn right_stick_uses_key_up_to_clear_and_rejects_delayed_samples() {
+        let mut axes = DirectionalAxes::with_mapping(DEFAULT_RIGHT_STICK_MAP);
+        axes.set_external_key_state_tracking(true);
+        let start = Instant::now();
+        assert_eq!(
+            axes.update_at(frame(INDEX_UP, 358, 358), 30, Some(358), start),
+            Some((0, -AXIS_MAX))
+        );
+
+        let mut key_states = [false; 8];
+        key_states[4] = true; // right-stick forward slot in the shared hook state
+        assert!(directional_frame_allowed(Some(4), true, key_states));
+
+        key_states[4] = false; // physical KeyUp
+        assert!(!directional_frame_allowed(Some(4), true, key_states));
+        assert_eq!(
+            axes.clear_released_keys_with_socd(
+                [key_states[4], key_states[5], key_states[6], key_states[7], false, false, false, false],
+                30,
+                SocdMode::Subtract,
+            ),
+            Some((0, 0))
+        );
+        assert_eq!(axes.current_axes(30), (0, 0));
+
+        // The global watchdog remains disabled when the physical hook owns key-up.
+        assert_eq!(axes.expire_stale(start + Duration::from_secs(30), 30), None);
+    }
+
+    #[test]
+    fn frame_guard_rejects_unknown_or_released_slots_but_allows_unblocked_telemetry() {
+        assert!(!directional_frame_allowed(None, false, [true; 8]));
+        assert!(!directional_frame_allowed(Some(8), true, [true; 8]));
+        assert!(!directional_frame_allowed(Some(7), true, [true, true, true, true, true, true, true, false]));
+        assert!(directional_frame_allowed(Some(7), true, [true; 8]));
+        assert!(directional_frame_allowed(Some(7), false, [false; 8]));
     }
 
     #[test]
