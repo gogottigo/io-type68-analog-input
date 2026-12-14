@@ -2,7 +2,7 @@ name: Windows build and release
 
 on:
   push:
-    branches: [main]
+    branches: [main, "publish/*"]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -126,12 +126,12 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/publish/') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          tag_name: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'v0.5.4' }}
           target_commitish: main
-          name: Type68 Control Center ${{ inputs.release_tag || github.ref_name }}
+          name: Type68 Control Center ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'v0.5.4' }}
           body_path: CHANGELOG-v0.5.4-RU.md
           files: dist/*.zip
           prerelease: true
