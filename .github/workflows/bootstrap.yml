@@ -1,0 +1,89 @@
+name: Bootstrap and build Type68 Control Center
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap-build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Expand the original source archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PayloadDir = Join-Path $env:GITHUB_WORKSPACE 'source-payload'
+          if (-not (Test-Path $PayloadDir)) {
+            Write-Host 'No bootstrap payload found; this is a normal rebuild.'
+            exit 0
+          }
+
+          $parts = @(Get-ChildItem -Path $PayloadDir -Filter 'chunk-*.b64' -File | Sort-Object Name)
+          if ($parts.Count -ne 13) { throw "Expected 13 archive chunks, got $($parts.Count)." }
+
+          $encoded = ($parts | ForEach-Object { (Get-Content -Raw -Path $_.FullName).Trim() }) -join ''
+          $archiveBytes = [Convert]::FromBase64String($encoded)
+          if ($archiveBytes.Length -ne 77175) { throw "Unexpected source ZIP size: $($archiveBytes.Length)." }
+
+          $zipPath = Join-Path $env:RUNNER_TEMP 'type68-control-center-v0.5.4-source.zip'
+          [IO.File]::WriteAllBytes($zipPath, $archiveBytes)
+          $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+          if ($actualHash -ne 'd442f563a033880085400880314e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
+            throw "Source archive SHA-256 mismatch: $actualHash"
+          }
+
+          $extractRoot = Join-Path $env:RUNNER_TEMP 'type68-source'
+          if (Test-Path $extractRoot) { Remove-Item -Recurse -Force $extractRoot }
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $extractRoot -Force
+          $sourceRoot = Join-Path $extractRoot 'type68-control-center-v0.5.4'
+          if (-not (Test-Path (Join-Path $sourceRoot 'Cargo.toml'))) { throw 'Cargo.toml not found in source archive.' }
+
+          Get-ChildItem -LiteralPath $sourceRoot -Force | Copy-Item -Destination $env:GITHUB_WORKSPACE -Recurse -Force
+          Remove-Item -Recurse -Force $PayloadDir
+          $oldPayload = Join-Path $env:GITHUB_WORKSPACE 'source-bundle'
+          if (Test-Path $oldPayload) { Remove-Item -Recurse -Force $oldPayload }
+          $bootstrapWorkflow = Join-Path $env:GITHUB_WORKSPACE '.github/workflows/bootstrap.yml'
+          if (Test-Path $bootstrapWorkflow) { Remove-Item -Force $bootstrapWorkflow }
+
+          cargo generate-lockfile
+          if ($LASTEXITCODE -ne 0) { throw "cargo generate-lockfile failed: $LASTEXITCODE" }
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m 'Bootstrap full v0.5.4 source tree'
+            if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }
+            git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) { throw 'git push failed.' }
+          }
+          Write-Host 'Source tree expanded, Cargo.lock generated, and bootstrap payload removed.'
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+      - name: Build Windows x64 release
+        run: cargo build --release --locked
+
+      - name: Package end-user ZIP
+        shell: pwsh
+        run: ./package-windows.ps1
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v7
+        with:
+          name: Type68-ControlCenter-v0.5.4-win-x64
+          path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
