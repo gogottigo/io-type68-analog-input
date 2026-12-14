@@ -1,18 +1,22 @@
-# type68-driver
+# Type68 Control Center
 
-Experimental Rust userspace driver for **IO Type 68 Magnetic** (`VID 0x0C45`, `PID 0x0256`).
+Windows/Linux userspace driver and WPF control center for **IO Type 68 Magnetic** (`VID 0x0C45`, `PID 0x0256`). The Windows distribution turns the keyboard's Hall-effect telemetry into a virtual Xbox 360 controller (XInput) through ViGEmBus.
 
 The project reads Hall-effect travel telemetry from the vendor HID interface. On Linux it publishes virtual keyboard/gamepad devices through `/dev/uinput`; on Windows it can publish an XInput-compatible virtual Xbox 360 controller through ViGEmBus.
 
 ## Готовая сборка для Windows (пользователям)
 
-Для обычного использования скачивай ZIP из GitHub Releases. В нём уже лежит `type68-driver.exe` в ожидаемой GUI папке `target/release`; Rust, Cargo и Visual Studio Build Tools устанавливать не требуется. Распакуй архив целиком и запусти `Type68-ControlCenter.cmd`. Перед первым запуском отдельно установи ViGEmBus 1.22.0 по ссылке из `README-RU-START.md`.
+**Требования:** Windows 10/11 x64 и отдельно установленный ViGEmBus 1.22.0. Rust, Cargo, Visual Studio Build Tools и Node.js для обычного использования не нужны.
+
+Открой [GitHub Actions](https://github.com/gogottigo/type68-control-center/actions/workflows/bootstrap.yml), выбери успешный запуск **Windows build and release**, затем внизу блока Summary скачай artifact `Type68-ControlCenter-v0.5.4-win-x64`. Распакуй вложенный ZIP целиком и запусти `Type68-ControlCenter.cmd`. Перед первым запуском отдельно установи ViGEmBus 1.22.0 по ссылке из `README-RU-START.md`.
 
 Пошаговая инструкция, информация о системном перехвате назначенных клавиш и устранение типичных проблем находятся в `README-RU-START.md`.
 
 ## Сборка и публикация
 
-GitHub Actions запускает Windows x64 тесты и release-сборку. Публикация тега вида `v0.5.4` автоматически создаёт GitHub Release с пользовательским ZIP-пакетом. Запуск workflow вручную создаёт downloadable artifact без публикации релиза. `Cargo.lock` не игнорируется: после первой локальной сборки его следует добавить в репозиторий для закрепления точных версий зависимостей.
+GitHub Actions запускает `cargo test --locked`, оптимизированную Windows x64 release-сборку и упаковку пользовательского ZIP. Для повторной сборки выбери **Run workflow**. Чтобы создать GitHub Pre-release, запусти workflow вручную и установи `publish_release` в true; тег по умолчанию — `v0.5.4`. Публикация тега `v*` также автоматически создаёт Pre-release. Файл `Cargo.lock` хранится в репозитории для воспроизводимой разрешённой версии зависимостей.
+
+Текущая версия `v0.5.4` — кандидат на пользовательский релиз. Она прошла Windows CI, но перед объявлением стабильного выпуска всё ещё нужна проверка на реальной клавиатуре, включая отпускание LT/RT в GTA IV.
 
 ## Commands
 
