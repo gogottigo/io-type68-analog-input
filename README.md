@@ -1,17 +1,23 @@
 # Type68 Control Center
 
-Windows/Linux userspace driver and control panel for IO Type 68 Magnetic (VID 0x0C45, PID 0x0256).
+Windows userspace driver and control panel for **IO Type 68 Magnetic** (`VID 0x0C45`, `PID 0x0256`).
 
-## Source and first build
+## First source import
 
-The initial source snapshot is stored in `source-bundle/type68-control-center-v0.5.4-source.zip`. On the first push, GitHub Actions extracts that archive into the repository root, commits the expanded source tree, runs the Windows x64 tests and build, and uploads a ready-to-use ZIP artifact.
+The repository bootstrap workflow is ready. The source archive must be added once:
 
-After the bootstrap workflow completes, the project source is available as ordinary files in the repository. The Windows user guide is `README-RU-START.md`.
+1. Download `type68-control-center-v0.5.4-source.zip` from the project handoff.
+2. In GitHub, open `source-payload/` and choose **Add file → Upload files**.
+3. Upload the ZIP with the exact name `type68-control-center-v0.5.4-source.zip` and commit to `main`.
 
-## Windows requirements
+GitHub Actions verifies the archive SHA-256, expands all original source files into the repository root, removes temporary payload files and the one-time bootstrap workflow, generates and commits `Cargo.lock`, then runs Windows x64 tests and a release build. A successful build uploads `Type68-ControlCenter-v0.5.4-win-x64.zip` as a workflow artifact.
 
-The virtual Xbox 360 backend requires a separately installed ViGEmBus 1.22.0 driver. The project does not bundle that driver. See the upstream release and the project's third-party notices.
+The run currently visible in Actions completed successfully but skipped test/build steps because the source archive had not yet been uploaded. This is expected.
 
-## Status
+## Windows dependencies
 
-v0.5.4 is a candidate user release. It still needs a successful Windows CI run and confirmation on a physical IO Type 68 keyboard, including LT/RT release behavior in GTA IV.
+The virtual Xbox 360 backend uses the separately installed ViGEmBus 1.22.0 driver. It is not bundled. ViGEmBus upstream is archived; consult the official upstream release and the project's third-party notices once the source import is complete.
+
+## Release status
+
+v0.5.4 is a candidate user release. It still needs successful Windows CI and a physical keyboard test, especially LT/RT release behavior in GTA IV.
