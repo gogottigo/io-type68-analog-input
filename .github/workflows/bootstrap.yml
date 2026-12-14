@@ -39,12 +39,12 @@ jobs:
             }
           } else {
             $parts = @(Get-ChildItem -Path $PayloadDir -Filter 'chunk-*.b64' -File | Sort-Object Name)
-            if ($parts.Count -lt 19) {
-              Write-Host "Source archive is incomplete ($($parts.Count)/19 chunks); waiting for the complete payload."
+            if ($parts.Count -lt 20) {
+              Write-Host "Source archive is incomplete ($($parts.Count)/20 chunks); waiting for the complete payload."
               "ready=false" >> $env:GITHUB_OUTPUT
               exit 0
             }
-            if ($parts.Count -ne 19) { throw "Expected 19 archive chunks, got $($parts.Count)." }
+            if ($parts.Count -ne 20) { throw "Expected 20 archive chunks, got $($parts.Count)." }
             $encoded = ($parts | ForEach-Object { (Get-Content -Raw -Path $_.FullName).Trim() }) -join ''
             $archiveBytes = [Convert]::FromBase64String($encoded)
             if ($archiveBytes.Length -ne 77175) { throw "Unexpected source ZIP size: $($archiveBytes.Length)." }
