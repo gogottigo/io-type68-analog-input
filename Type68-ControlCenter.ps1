@@ -167,7 +167,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
             <Border Background="{StaticResource Panel}" CornerRadius="12" Padding="20" Margin="4">
               <StackPanel>
                 <TextBlock Text="Левый аналоговый стик" FontSize="17" FontWeight="SemiBold"/>
-                <TextBlock Text="Эти четыре клавиши задают направление и силу отклонения левого стика. По умолчанию используется только WASD — стрелки остаются обычными клавишами." Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,7,0,14"/>
+                <TextBlock Text="Эти четыре клавиши задают направление и силу отклонения левого стика. По умолчанию используются WASD. При включённом правом стике его клавиши резервируются отдельно." Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,7,0,14"/>
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="125"/><ColumnDefinition Width="210"/><ColumnDefinition Width="145"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -177,6 +177,21 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
                   <TextBlock Grid.Row="3" Text="Вправо" Foreground="#94A3B8" VerticalAlignment="Center"/><ComboBox x:Name="RightKeyBox" Grid.Row="3" Grid.Column="1" DisplayMemberPath="Name" SelectedValuePath="Index"/><Button x:Name="RightCaptureButton" Grid.Row="3" Grid.Column="2" Content="Нажать клавишу…" Padding="8,7"/><TextBlock Grid.Row="3" Grid.Column="3" Text="Стик вправо" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0"/>
                 </Grid>
                 <Button x:Name="ResetLayoutButton" Content="Вернуть WASD" HorizontalAlignment="Left" Background="#263751" Margin="0,10,0,0"/>
+              </StackPanel>
+            </Border>
+            <Border Background="{StaticResource Panel}" CornerRadius="12" Padding="20" Margin="4">
+              <StackPanel>
+                <TextBlock Text="Правый аналоговый стик" FontSize="17" FontWeight="SemiBold"/>
+                <TextBlock Text="Эти четыре клавиши задают направление и силу отклонения правого стика. По умолчанию используются стрелки ← ↓ ↑ →; этот блок настраивает их независимо от левого стика." Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,7,0,14"/>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="125"/><ColumnDefinition Width="210"/><ColumnDefinition Width="145"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <TextBlock Text="Вперёд" Foreground="#94A3B8" VerticalAlignment="Center"/><ComboBox x:Name="RightStickForwardKeyBox" Grid.Column="1" DisplayMemberPath="Name" SelectedValuePath="Index"/><Button x:Name="RightStickForwardCaptureButton" Grid.Column="2" Content="Нажать клавишу…" Padding="8,7"/><TextBlock Grid.Column="3" Text="Стик вверх" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0"/>
+                  <TextBlock Grid.Row="1" Text="Влево" Foreground="#94A3B8" VerticalAlignment="Center"/><ComboBox x:Name="RightStickLeftKeyBox" Grid.Row="1" Grid.Column="1" DisplayMemberPath="Name" SelectedValuePath="Index"/><Button x:Name="RightStickLeftCaptureButton" Grid.Row="1" Grid.Column="2" Content="Нажать клавишу…" Padding="8,7"/><TextBlock Grid.Row="1" Grid.Column="3" Text="Стик влево" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0"/>
+                  <TextBlock Grid.Row="2" Text="Назад" Foreground="#94A3B8" VerticalAlignment="Center"/><ComboBox x:Name="RightStickBackwardKeyBox" Grid.Row="2" Grid.Column="1" DisplayMemberPath="Name" SelectedValuePath="Index"/><Button x:Name="RightStickBackwardCaptureButton" Grid.Row="2" Grid.Column="2" Content="Нажать клавишу…" Padding="8,7"/><TextBlock Grid.Row="2" Grid.Column="3" Text="Стик вниз" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0"/>
+                  <TextBlock Grid.Row="3" Text="Вправо" Foreground="#94A3B8" VerticalAlignment="Center"/><ComboBox x:Name="RightStickRightKeyBox" Grid.Row="3" Grid.Column="1" DisplayMemberPath="Name" SelectedValuePath="Index"/><Button x:Name="RightStickRightCaptureButton" Grid.Row="3" Grid.Column="2" Content="Нажать клавишу…" Padding="8,7"/><TextBlock Grid.Row="3" Grid.Column="3" Text="Стик вправо" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0"/>
+                </Grid>
+                <Button x:Name="ResetRightStickLayoutButton" Content="Вернуть стрелки" HorizontalAlignment="Left" Background="#263751" Margin="0,10,0,0"/>
               </StackPanel>
             </Border>
           </StackPanel>
@@ -302,7 +317,9 @@ foreach ($control in $script:XboxControls) {
         }
       }
       $analogKeys = @([int](Find-Control 'ForwardKeyBox').SelectedValue, [int](Find-Control 'LeftKeyBox').SelectedValue, [int](Find-Control 'BackwardKeyBox').SelectedValue, [int](Find-Control 'RightKeyBox').SelectedValue)
-      if ([bool](Find-Control 'RightStickCheck').IsChecked) { $analogKeys += @(90, 88, 89, 91) }
+      if ([bool](Find-Control 'RightStickCheck').IsChecked) {
+        $analogKeys += @([int](Find-Control 'RightStickForwardKeyBox').SelectedValue, [int](Find-Control 'RightStickLeftKeyBox').SelectedValue, [int](Find-Control 'RightStickBackwardKeyBox').SelectedValue, [int](Find-Control 'RightStickRightKeyBox').SelectedValue)
+      }
       if ($analogKeys -contains $selected) {
         $previous = [int]$script:LastButtonKeys[$controlId]
         $script:LoadingConfig = $true
@@ -317,7 +334,9 @@ foreach ($control in $script:XboxControls) {
   $combo.Add_SelectionChanged($handler)
 }
 
-$analogControlNames = @('ForwardKeyBox','LeftKeyBox','BackwardKeyBox','RightKeyBox')
+$leftAnalogControlNames = @('ForwardKeyBox','LeftKeyBox','BackwardKeyBox','RightKeyBox')
+$rightAnalogControlNames = @('RightStickForwardKeyBox','RightStickLeftKeyBox','RightStickBackwardKeyBox','RightStickRightKeyBox')
+$analogControlNames = @($leftAnalogControlNames) + @($rightAnalogControlNames)
 foreach ($controlName in $analogControlNames) {
   $combo = Find-Control $controlName
   foreach ($choice in $KeyChoices) { [void]$combo.Items.Add($choice) }
@@ -329,7 +348,9 @@ foreach ($controlName in $analogControlNames) {
     $selected = -1
     if ($null -ne $comboRef.SelectedValue) { $selected = [int]$comboRef.SelectedValue }
     if ($selected -ge 0) {
-      foreach ($otherName in $analogControlNames) {
+      $otherNames = if ($leftAnalogControlNames -contains $comboName) { @($leftAnalogControlNames) } else { @($rightAnalogControlNames) }
+      if ([bool](Find-Control 'RightStickCheck').IsChecked) { $otherNames = @($analogControlNames) }
+      foreach ($otherName in $otherNames) {
         if ($otherName -ne $comboName -and [int](Find-Control $otherName).SelectedValue -eq $selected) {
           $previous = [int]$script:AnalogLastKeys[$comboName]
           $script:LoadingConfig = $true
@@ -395,7 +416,7 @@ function Update-DriverBuildStatus {
       $script:BuildFileStamp = $stamp
       try {
         $helpText = (& $Driver help 2>&1 | Out-String)
-        $script:DriverBuildCompatible = ($helpText.Contains('--control-port PORT') -and $helpText.Contains('--button-map MAP') -and $helpText.Contains('--analog-map KEYS') -and $helpText.Contains('--right-stick'))
+        $script:DriverBuildCompatible = ($helpText.Contains('--control-port PORT') -and $helpText.Contains('--button-map MAP') -and $helpText.Contains('--analog-map KEYS') -and $helpText.Contains('--right-stick') -and $helpText.Contains('--right-analog-map KEYS'))
       } catch { $script:DriverBuildCompatible = $false }
     }
   }
@@ -432,13 +453,19 @@ function Get-Config {
   $analogKeys = @($forward, $left, $backward, $right)
   if (@($analogKeys | Sort-Object -Unique).Count -ne 4) { throw 'Для четырёх направлений левого стика нужно выбрать четыре разные физические клавиши.' }
 
+  $rightForward = [int](Find-Control 'RightStickForwardKeyBox').SelectedValue
+  $rightLeft = [int](Find-Control 'RightStickLeftKeyBox').SelectedValue
+  $rightBackward = [int](Find-Control 'RightStickBackwardKeyBox').SelectedValue
+  $rightRight = [int](Find-Control 'RightStickRightKeyBox').SelectedValue
+  $rightStickKeys = @($rightForward, $rightLeft, $rightBackward, $rightRight)
+  if (@($rightStickKeys | Sort-Object -Unique).Count -ne 4) { throw 'Для четырёх направлений правого стика нужно выбрать четыре разные физические клавиши.' }
+
   $rightStickEnabled = [bool](Find-Control 'RightStickCheck').IsChecked
   $reservedAnalogKeys = @($analogKeys)
   if ($rightStickEnabled) {
-    $rightStickKeys = @(90, 88, 89, 91)
     $reservedAnalogKeys += $rightStickKeys
     if (@($reservedAnalogKeys | Sort-Object -Unique).Count -ne 8) {
-      throw 'Левый стик не может использовать стрелки, пока они назначены правому стику.'
+      throw 'Левый и правый стики не могут использовать одну физическую клавишу одновременно.'
     }
   }
 
@@ -472,6 +499,10 @@ function Get-Config {
     LeftKey = $left
     BackwardKey = $backward
     RightKey = $right
+    RightStickForwardKey = $rightForward
+    RightStickLeftKey = $rightLeft
+    RightStickBackwardKey = $rightBackward
+    RightStickRightKey = $rightRight
     RightStickEnabled = $rightStickEnabled
   }
 }
@@ -488,8 +519,16 @@ function Apply-Config($Config) {
     if ($null -ne $Config.PSObject.Properties['RightStickEnabled']) { $rightStickEnabled = [bool]$Config.RightStickEnabled }
     (Find-Control 'RightStickCheck').IsChecked = $rightStickEnabled
 
-    $keyDefaults = @{ ForwardKey = 34; LeftKey = 49; BackwardKey = 50; RightKey = 51 }
-    foreach ($entry in @(@{Name='ForwardKeyBox'; Config='ForwardKey'}, @{Name='LeftKeyBox'; Config='LeftKey'}, @{Name='BackwardKeyBox'; Config='BackwardKey'}, @{Name='RightKeyBox'; Config='RightKey'})) {
+    $keyDefaults = @{
+      ForwardKey = 34; LeftKey = 49; BackwardKey = 50; RightKey = 51
+      RightStickForwardKey = 90; RightStickLeftKey = 88; RightStickBackwardKey = 89; RightStickRightKey = 91
+    }
+    foreach ($entry in @(
+      @{Name='ForwardKeyBox'; Config='ForwardKey'}, @{Name='LeftKeyBox'; Config='LeftKey'},
+      @{Name='BackwardKeyBox'; Config='BackwardKey'}, @{Name='RightKeyBox'; Config='RightKey'},
+      @{Name='RightStickForwardKeyBox'; Config='RightStickForwardKey'}, @{Name='RightStickLeftKeyBox'; Config='RightStickLeftKey'},
+      @{Name='RightStickBackwardKeyBox'; Config='RightStickBackwardKey'}, @{Name='RightStickRightKeyBox'; Config='RightStickRightKey'}
+    )) {
       $selectedIndex = $keyDefaults[$entry.Config]
       if ($null -ne $Config.PSObject.Properties[$entry.Config]) { $selectedIndex = [int]$Config.($entry.Config) }
       (Find-Control $entry.Name).SelectedValue = $selectedIndex
@@ -555,7 +594,9 @@ $Window.Add_PreviewKeyDown({
     $e.Handled = $true
     return
   }
-  $otherBoxes = @('ForwardKeyBox','LeftKeyBox','BackwardKeyBox','RightKeyBox') | Where-Object { $_ -ne $script:CaptureTarget }
+  $otherBoxes = if ($leftAnalogControlNames -contains $script:CaptureTarget) { @($leftAnalogControlNames) } else { @($rightAnalogControlNames) }
+  if ([bool](Find-Control 'RightStickCheck').IsChecked) { $otherBoxes = @($analogControlNames) }
+  $otherBoxes = $otherBoxes | Where-Object { $_ -ne $script:CaptureTarget }
   foreach ($otherName in $otherBoxes) {
     if ([int](Find-Control $otherName).SelectedValue -eq $index) {
       (Find-Control 'FooterText').Text = "Клавиша '$keyName' уже назначена другому направлению. Выбери другую."
@@ -633,13 +674,14 @@ function Start-Driver {
   if (-not $script:DriverBuildCompatible) { [System.Windows.MessageBox]::Show('Исполняемый файл драйвера отсутствует или несовместим. Установи актуальный пакет Type68 Control Center.', 'Type68') | Out-Null; return }
   try { $cfg = Get-Config } catch { [System.Windows.MessageBox]::Show($_.Exception.Message, 'Некорректные настройки') | Out-Null; return }
   $analogMap = "$($cfg.ForwardKey),$($cfg.LeftKey),$($cfg.BackwardKey),$($cfg.RightKey)"
+  $rightAnalogMap = "$($cfg.RightStickForwardKey),$($cfg.RightStickLeftKey),$($cfg.RightStickBackwardKey),$($cfg.RightStickRightKey)"
   $buttonPairs = @()
   foreach ($control in $script:XboxControls) {
     $keyIndex = [int]$cfg.ButtonMap.($control.Id)
     if ($keyIndex -ge 0) { $buttonPairs += "$keyIndex=$($control.Id)" }
   }
   $buttonMapArg = if ($buttonPairs.Count -gt 0) { $buttonPairs -join ',' } else { 'none' }
-  $driverArgs = @('gamepad', '--full-mm', $cfg.FullMm, '--deadzone-mm', $cfg.DeadzoneMm, '--socd', $cfg.Socd, '--analog-map', $analogMap, '--button-map', $buttonMapArg, '--control-port', [string]$ControlPort)
+  $driverArgs = @('gamepad', '--full-mm', $cfg.FullMm, '--deadzone-mm', $cfg.DeadzoneMm, '--socd', $cfg.Socd, '--analog-map', $analogMap, '--right-analog-map', $rightAnalogMap, '--button-map', $buttonMapArg, '--control-port', [string]$ControlPort)
   if (-not $cfg.BlockAnalogKeys) { $driverArgs += '--no-block-keys' }
   if ($cfg.RightStickEnabled) { $driverArgs += '--right-stick' }
   if ($cfg.TraceAxes) { $driverArgs += '--trace-axes' }
@@ -691,7 +733,7 @@ function Stop-Driver {
 
 # Default configuration: neutral Xbox button map, matching profiles/Default.json. Game-specific bindings live in named profiles.
 $defaultButtonMap = [pscustomobject]@{ a=-1; b=-1; x=-1; y=-1; lb=-1; rb=-1; lt=-1; rt=-1; dpad_up=-1; dpad_down=-1; dpad_left=-1; dpad_right=-1; start=-1; back=-1; left_thumb=-1; right_thumb=-1; guide=-1 }
-$defaultConfig = [pscustomobject]@{ FullMm = '3.58'; DeadzoneMm = '0.15'; Socd = 'subtract'; BlockAnalogKeys = $true; TraceAxes = $false; RightStickEnabled = $true; ButtonMap = $defaultButtonMap; ForwardKey = 34; LeftKey = 49; BackwardKey = 50; RightKey = 51 }
+$defaultConfig = [pscustomobject]@{ FullMm = '3.58'; DeadzoneMm = '0.15'; Socd = 'subtract'; BlockAnalogKeys = $true; TraceAxes = $false; RightStickEnabled = $true; ButtonMap = $defaultButtonMap; ForwardKey = 34; LeftKey = 49; BackwardKey = 50; RightKey = 51; RightStickForwardKey = 90; RightStickLeftKey = 88; RightStickBackwardKey = 89; RightStickRightKey = 91 }
 Apply-Config $defaultConfig
 Refresh-Profiles
 Update-DriverBuildStatus
@@ -708,7 +750,11 @@ foreach ($capture in @(
   @{ Combo='ForwardKeyBox'; Button='ForwardCaptureButton'; Label='Вперёд' },
   @{ Combo='LeftKeyBox'; Button='LeftCaptureButton'; Label='Влево' },
   @{ Combo='BackwardKeyBox'; Button='BackwardCaptureButton'; Label='Назад' },
-  @{ Combo='RightKeyBox'; Button='RightCaptureButton'; Label='Вправо' }
+  @{ Combo='RightKeyBox'; Button='RightCaptureButton'; Label='Вправо' },
+  @{ Combo='RightStickForwardKeyBox'; Button='RightStickForwardCaptureButton'; Label='правого стика — вперёд' },
+  @{ Combo='RightStickLeftKeyBox'; Button='RightStickLeftCaptureButton'; Label='правого стика — влево' },
+  @{ Combo='RightStickBackwardKeyBox'; Button='RightStickBackwardCaptureButton'; Label='правого стика — назад' },
+  @{ Combo='RightStickRightKeyBox'; Button='RightStickRightCaptureButton'; Label='правого стика — вправо' }
 )) {
   $button = Find-Control $capture.Button
   $comboName = $capture.Combo
@@ -725,6 +771,16 @@ foreach ($capture in @(
   (Find-Control 'RightKeyBox').SelectedValue = 51; $script:AnalogLastKeys['RightKeyBox'] = 51
   $script:LoadingConfig = $false
   (Find-Control 'FooterText').Text = 'Раскладка возвращена к WASD.'
+})
+(Find-Control 'ResetRightStickLayoutButton').Add_Click({
+  Stop-KeyCapture
+  $script:LoadingConfig = $true
+  (Find-Control 'RightStickForwardKeyBox').SelectedValue = 90; $script:AnalogLastKeys['RightStickForwardKeyBox'] = 90
+  (Find-Control 'RightStickLeftKeyBox').SelectedValue = 88; $script:AnalogLastKeys['RightStickLeftKeyBox'] = 88
+  (Find-Control 'RightStickBackwardKeyBox').SelectedValue = 89; $script:AnalogLastKeys['RightStickBackwardKeyBox'] = 89
+  (Find-Control 'RightStickRightKeyBox').SelectedValue = 91; $script:AnalogLastKeys['RightStickRightKeyBox'] = 91
+  $script:LoadingConfig = $false
+  (Find-Control 'FooterText').Text = 'Раскладка правого стика возвращена к стрелкам.'
 })
 (Find-Control 'ResetXboxBindingsButton').Add_Click({
   if ($null -ne $script:DriverProcess -and -not $script:DriverProcess.HasExited) { [System.Windows.MessageBox]::Show('Сначала останови контроллер, затем меняй привязки.', 'Type68') | Out-Null; return }
