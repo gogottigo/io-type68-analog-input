@@ -126,6 +126,24 @@ jobs:
           if (-not (Test-Path "$package/Type68-ControlCenter.ps1")) { throw 'WPF interface script is missing from package.' }
           if (-not (Test-Path "$package/target/release/type68-driver.exe")) { throw 'Driver backend is missing from package.' }
 
+      - name: Smoke-test PowerShell and WPF initialization
+        if: steps.bootstrap.outputs.ready == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptPath = (Resolve-Path 'dist/Type68-ControlCenter-v0.5.4-win-x64/Type68-ControlCenter.ps1').Path
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | Format-List *
+            throw 'PowerShell syntax validation failed.'
+          }
+          $env:TYPE68_SMOKE_TEST = '1'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File $scriptPath
+          $exitCode = $LASTEXITCODE
+          Remove-Item Env:\TYPE68_SMOKE_TEST -ErrorAction SilentlyContinue
+          if ($exitCode -ne 0) { throw "WPF initialization smoke test failed with exit code $exitCode." }
       - name: Upload ready-to-extract Windows folder
         if: steps.bootstrap.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
