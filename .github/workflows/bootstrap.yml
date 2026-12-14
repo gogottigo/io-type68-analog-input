@@ -117,12 +117,21 @@ jobs:
         shell: pwsh
         run: ./package-windows.ps1
 
-      - name: Upload Windows package
+      - name: Verify packaged launchers
+        if: steps.bootstrap.outputs.ready == 'true'
+        shell: pwsh
+        run: |
+          $package = 'dist/Type68-ControlCenter-v0.5.4-win-x64'
+          if (-not (Test-Path "$package/Type68-ControlCenter.exe")) { throw 'GUI launcher is missing from package.' }
+          if (-not (Test-Path "$package/Type68-ControlCenter.ps1")) { throw 'WPF interface script is missing from package.' }
+          if (-not (Test-Path "$package/target/release/type68-driver.exe")) { throw 'Driver backend is missing from package.' }
+
+      - name: Upload ready-to-extract Windows folder
         if: steps.bootstrap.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: Type68-ControlCenter-v0.5.4-win-x64
-          path: dist/*.zip
+          path: dist/Type68-ControlCenter-v0.5.4-win-x64/
           if-no-files-found: error
           compression-level: 0
       - name: Publish GitHub Release
