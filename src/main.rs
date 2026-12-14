@@ -497,7 +497,7 @@ mod xbox_button_map_tests {
     #[test]
     fn allows_space_as_a_digital_xbox_button() {
         let map = parse_button_map("83=y").unwrap();
-        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false).is_ok());
+        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false, gamepad::DEFAULT_RIGHT_STICK_MAP).is_ok());
     }
 
     #[test]
@@ -505,13 +505,13 @@ mod xbox_button_map_tests {
         let map = parse_button_map("17=lt,18=rt").unwrap();
         assert_eq!(map[XboxControl::LeftTrigger as usize], Some(17));
         assert_eq!(map[XboxControl::RightTrigger as usize], Some(18));
-        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false).is_ok());
+        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false, gamepad::DEFAULT_RIGHT_STICK_MAP).is_ok());
     }
 
     #[test]
     fn arrow_keys_are_reserved_only_when_right_stick_is_enabled() {
         let map = parse_button_map("90=dpad_up").unwrap();
-        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false).is_ok());
+        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false, gamepad::DEFAULT_RIGHT_STICK_MAP).is_ok());
         assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, true, gamepad::DEFAULT_RIGHT_STICK_MAP).is_err());
     }
 
