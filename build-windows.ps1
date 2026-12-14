@@ -43,15 +43,27 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "`n== Building release executable ==" -ForegroundColor Cyan
-cargo build --release
+cargo build --release --bins
 if ($LASTEXITCODE -ne 0) {
-    throw "cargo build --release failed with exit code $LASTEXITCODE"
+    throw "cargo build --release --bins failed with exit code $LASTEXITCODE"
 }
 
-$exe = Join-Path $PSScriptRoot 'target\release\type68-driver.exe'
-if (-not (Test-Path $exe)) {
-    throw "Build reported success, but executable was not found: $exe"
+$backendExe = Join-Path $PSScriptRoot 'target\release\type68-driver.exe'
+$launcherBuildExe = Join-Path $PSScriptRoot 'target\release\type68-control-center.exe'
+if (-not (Test-Path $backendExe)) {
+    throw "Build reported success, but backend executable was not found: $backendExe"
+}
+if (-not (Test-Path $launcherBuildExe)) {
+    throw "Build reported success, but GUI launcher was not found: $launcherBuildExe"
 }
 
-Write-Host "`nBuild completed: $exe" -ForegroundColor Green
-Write-Host 'Next: close IO Hub, then run .\target\release\type68-driver.exe list'
+# Cargo places the GUI executable under target\release, but the GUI script is
+# in the project root. Put the user-facing launcher beside the script.
+$rootLauncherExe = Join-Path $PSScriptRoot 'Type68-ControlCenter.exe'
+Copy-Item -Path $launcherBuildExe -Destination $rootLauncherExe -Force
+
+Write-Host "`nBuild completed successfully:" -ForegroundColor Green
+Write-Host "  Backend: $backendExe" -ForegroundColor Green
+Write-Host "  GUI:     $rootLauncherExe" -ForegroundColor Green
+Write-Host "`nStart the GUI with .\Type68-ControlCenter.exe or .\Type68-ControlCenter.cmd" -ForegroundColor Cyan
+Write-Host 'To create a portable ZIP, run .\package-windows.ps1 after this build.'
