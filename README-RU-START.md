@@ -1,6 +1,10 @@
-# Type68 Control Center v0.5.4 — быстрый запуск (Windows 10/11 x64)
+# Аналоговый ввод для IO by Red Square Type 68 Magnetic — быстрый запуск
 
-Это готовая пользовательская сборка. Запускать нужно `Type68-ControlCenter.exe` в корне распакованной папки. `type68-driver.exe` внутри `target\release` — служебный консольный backend, а не графическое приложение. Устанавливать Rust, Cargo, Visual Studio или PowerShell-модули не нужно.
+Это неофициальная экспериментальная пользовательская сборка для IO by Red Square Type 68 Magnetic (VID:PID 0C45:0256). Запускать нужно `Type68-ControlCenter.exe` в корне распакованной папки. `type68-driver.exe` внутри `target\release` — служебный консольный backend, а не графическое приложение. Устанавливать Rust, Cargo, Visual Studio или PowerShell-модули не нужно.
+
+## Скачать и запустить
+
+Последняя сборка: [v0.5.4-fix2 на GitHub Releases](https://github.com/gogottigo/type68-control-center/releases/tag/v0.5.4-fix2). Скачай ZIP из раздела Assets и распакуй его полностью.
 
 ## Перед первым запуском
 
