@@ -67,7 +67,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
     <Border DockPanel.Dock="Bottom" Background="#101A2D" BorderBrush="#263751" BorderThickness="0,1,0,0" Padding="18,9">
       <DockPanel>
         <TextBlock x:Name="FooterText" Text="Готово · Настройки хранятся локально" Foreground="#94A3B8" FontSize="11"/>
-        <TextBlock DockPanel.Dock="Right" Text="v0.6.0 · Два аналоговых стика" Foreground="#64748B" FontSize="11"/>
+        <TextBlock DockPanel.Dock="Right" Text="v0.6.1 · Правый стик по стрелкам" Foreground="#64748B" FontSize="11"/>
       </DockPanel>
     </Border>
     <TabControl x:Name="MainTabs" Margin="18,14,18,14" Background="#0B1020" BorderThickness="0">
@@ -136,7 +136,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
                   <CheckBox x:Name="TraceCheck" Content="Подробный журнал осей и триггеров" IsChecked="False"/>
                 </StackPanel>
                 <StackPanel Grid.Row="4" Grid.ColumnSpan="3" Margin="0,10,0,0">
-                  <CheckBox x:Name="RightStickCheck" Content="Включить правый аналоговый стик (стрелки ← ↓ ↑ →)" IsChecked="False" FontWeight="SemiBold"/>
+                  <CheckBox x:Name="RightStickCheck" Content="Включить правый аналоговый стик (стрелки ← ↓ ↑ →)" IsChecked="True" FontWeight="SemiBold"/>
                   <TextBlock Text="Стрелки будут управлять правой осью XInput и подавляться как обычные клавиши, если включена блокировка аналоговых клавиш. Параметры мёртвой зоны и полного хода общие для обоих стиков." Foreground="#94A3B8" TextWrapping="Wrap" Margin="6,3,6,0"/>
                 </StackPanel>
               </Grid>
@@ -691,7 +691,7 @@ function Stop-Driver {
 
 # Default configuration: neutral Xbox button map, matching profiles/Default.json. Game-specific bindings live in named profiles.
 $defaultButtonMap = [pscustomobject]@{ a=-1; b=-1; x=-1; y=-1; lb=-1; rb=-1; lt=-1; rt=-1; dpad_up=-1; dpad_down=-1; dpad_left=-1; dpad_right=-1; start=-1; back=-1; left_thumb=-1; right_thumb=-1; guide=-1 }
-$defaultConfig = [pscustomobject]@{ FullMm = '3.58'; DeadzoneMm = '0.15'; Socd = 'subtract'; BlockAnalogKeys = $true; TraceAxes = $false; RightStickEnabled = $false; ButtonMap = $defaultButtonMap; ForwardKey = 34; LeftKey = 49; BackwardKey = 50; RightKey = 51 }
+$defaultConfig = [pscustomobject]@{ FullMm = '3.58'; DeadzoneMm = '0.15'; Socd = 'subtract'; BlockAnalogKeys = $true; TraceAxes = $false; RightStickEnabled = $true; ButtonMap = $defaultButtonMap; ForwardKey = 34; LeftKey = 49; BackwardKey = 50; RightKey = 51 }
 Apply-Config $defaultConfig
 Refresh-Profiles
 Update-DriverBuildStatus

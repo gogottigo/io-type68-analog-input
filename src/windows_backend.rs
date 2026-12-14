@@ -550,7 +550,7 @@ unsafe extern "system" fn low_level_keyboard_proc(code: i32, wparam: WParam, lpa
         let key = unsafe { &*(lparam as *const KbdLlHookStruct) };
         if key.flags & LLKHF_INJECTED == 0 {
             let is_down = matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-            if let Some(key_index) = firmware_index_from_scan_code(key.scan_code, key.flags) {
+            if let Some(key_index) = firmware_index_from_keyboard_event(key.vk_code, key.scan_code, key.flags) {
                 if let Some((_, control)) = BUTTON_KEY_MAPPING
                     .get()
                     .and_then(|bindings| bindings.iter().find(|(mapped_key, _)| *mapped_key == key_index))
@@ -571,7 +571,7 @@ unsafe extern "system" fn low_level_keyboard_proc(code: i32, wparam: WParam, lpa
             }
 
             if BLOCK_ANALOG_KEYS_ENABLED.load(Ordering::SeqCst) {
-                if let Some(slot) = analog_key_slot_from_scan_code(key.scan_code, key.flags) {
+                if let Some(slot) = analog_key_slot_from_event(key.vk_code, key.scan_code, key.flags) {
                     let is_down = matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                     ANALOG_KEYS_DOWN[slot].store(is_down, Ordering::SeqCst);
                     // Suppress movement key events so the game receives only XInput.
@@ -585,11 +585,25 @@ unsafe extern "system" fn low_level_keyboard_proc(code: i32, wparam: WParam, lpa
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
 
-fn analog_key_slot_from_scan_code(scan: u32, flags: u32) -> Option<usize> {
-    let firmware_index = firmware_index_from_scan_code(scan, flags)?;
+fn analog_key_slot_from_event(vk_code: u32, scan: u32, flags: u32) -> Option<usize> {
+    let firmware_index = firmware_index_from_keyboard_event(vk_code, scan, flags)?;
     ANALOG_KEY_INDICES
         .iter()
         .position(|configured| configured.load(Ordering::SeqCst) == firmware_index)
+}
+
+/// Translate Windows virtual-key identity for the four arrows, falling back
+/// to the physical set-1 scan-code map for all other keys. Some keyboards or
+/// hook paths do not consistently mark E0 arrow events with LLKHF_EXTENDED.
+fn firmware_index_from_keyboard_event(vk_code: u32, scan: u32, flags: u32) -> Option<u8> {
+    let arrow_index = match vk_code {
+        0x25 => Some(gamepad::INDEX_LEFT),  // VK_LEFT
+        0x26 => Some(gamepad::INDEX_UP),    // VK_UP
+        0x27 => Some(gamepad::INDEX_RIGHT), // VK_RIGHT
+        0x28 => Some(gamepad::INDEX_DOWN),  // VK_DOWN
+        _ => None,
+    };
+    arrow_index.or_else(|| firmware_index_from_scan_code(scan, flags))
 }
 
 /// Translate the standard PC set-1 scan code from KBDLLHOOKSTRUCT into the
@@ -741,10 +755,23 @@ mod layout_hook_tests {
     }
 
     #[test]
-    fn arrows_require_the_extended_scan_code_flag() {
+    fn arrows_require_the_extended_scan_code_flag_for_scan_code_fallback() {
         assert_eq!(firmware_index_from_scan_code(0x48, LLKHF_EXTENDED), Some(gamepad::INDEX_UP));
         assert_eq!(firmware_index_from_scan_code(0x4B, LLKHF_EXTENDED), Some(gamepad::INDEX_LEFT));
         assert_eq!(firmware_index_from_scan_code(0x48, 0), None);
+    }
+
+    #[test]
+    fn arrow_virtual_keys_map_correctly_even_without_extended_flag() {
+        assert_eq!(firmware_index_from_keyboard_event(0x26, 0x48, 0), Some(gamepad::INDEX_UP));
+        assert_eq!(firmware_index_from_keyboard_event(0x25, 0x4B, 0), Some(gamepad::INDEX_LEFT));
+        assert_eq!(firmware_index_from_keyboard_event(0x28, 0x50, 0), Some(gamepad::INDEX_DOWN));
+        assert_eq!(firmware_index_from_keyboard_event(0x27, 0x4D, 0), Some(gamepad::INDEX_RIGHT));
+    }
+
+    #[test]
+    fn non_arrow_keys_still_use_scan_code_mapping() {
+        assert_eq!(firmware_index_from_keyboard_event(0x57, 0x11, 0), Some(gamepad::INDEX_W));
     }
 
     #[test]
