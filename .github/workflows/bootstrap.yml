@@ -110,7 +110,7 @@ jobs:
 
       - name: Build Windows x64 release
         if: steps.bootstrap.outputs.ready == 'true'
-        run: cargo build --release --locked
+        run: cargo build --release --locked --bins
 
       - name: Package end-user ZIP
         if: steps.bootstrap.outputs.ready == 'true'
