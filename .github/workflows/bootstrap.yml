@@ -15,7 +15,7 @@ on:
         description: "Release tag to create (for example v0.5.4)"
         required: false
         type: string
-        default: "v0.5.4"
+        default: "v0.6.0"
 
 permissions:
   contents: write
@@ -121,7 +121,7 @@ jobs:
         if: steps.bootstrap.outputs.ready == 'true'
         shell: pwsh
         run: |
-          $package = 'dist/Type68-ControlCenter-v0.5.4-win-x64'
+          $package = 'dist/Type68-ControlCenter-v0.6.0-win-x64'
           if (-not (Test-Path "$package/Type68-ControlCenter.exe")) { throw 'GUI launcher is missing from package.' }
           if (-not (Test-Path "$package/Type68-ControlCenter.ps1")) { throw 'WPF interface script is missing from package.' }
           if (-not (Test-Path "$package/target/release/type68-driver.exe")) { throw 'Driver backend is missing from package.' }
@@ -131,7 +131,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $scriptPath = (Resolve-Path 'dist/Type68-ControlCenter-v0.5.4-win-x64/Type68-ControlCenter.ps1').Path
+          $scriptPath = (Resolve-Path 'dist/Type68-ControlCenter-v0.6.0-win-x64/Type68-ControlCenter.ps1').Path
           $tokens = $null
           $parseErrors = $null
           [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors) | Out-Null
@@ -148,8 +148,8 @@ jobs:
         if: steps.bootstrap.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: Type68-ControlCenter-v0.5.4-win-x64
-          path: dist/Type68-ControlCenter-v0.5.4-win-x64/
+          name: Type68-ControlCenter-v0.6.0-win-x64
+          path: dist/Type68-ControlCenter-v0.6.0-win-x64/
           if-no-files-found: error
           compression-level: 0
       - name: Resolve release tag
@@ -178,7 +178,7 @@ jobs:
           tag_name: ${{ steps.release-meta.outputs.tag }}
           target_commitish: main
           name: Type68 Control Center ${{ steps.release-meta.outputs.tag }}
-          body_path: CHANGELOG-v0.5.4-RU.md
+          body_path: CHANGELOG-v0.6.0-RU.md
           files: dist/*.zip
           prerelease: true
           fail_on_unmatched_files: true

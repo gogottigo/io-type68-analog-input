@@ -106,6 +106,8 @@ fn print_help() {
     println!("    --socd MODE        Opposing keys: subtract (default), neutral, or last");
     println!("    --analog-map KEYS  Four firmware key indices: forward,left,back,right (default: 34,49,50,51 = WASD)");
     #[cfg(target_os = "windows")]
+    println!("    --right-stick      Enable a second analog stick using the four arrow keys");
+    #[cfg(target_os = "windows")]
     println!("    --no-block-keys    Do not suppress the four selected analog keys (diagnostics only)");
     println!("    --button-map MAP   Map physical Type68 keys to Xbox controls (LT/RT use analog travel 0..255; e.g. 83=y,17=lt)");
     println!("    --space-as-y       Legacy shorthand: map Space to virtual Xbox Y");
@@ -355,6 +357,7 @@ impl XboxControl {
 #[derive(Debug, Clone, Copy)]
 struct GamepadOptions {
     analog_map: [u8; 4],
+    right_stick_enabled: bool,
     /// Per-Xbox-control physical IO Type 68 telemetry key index.
     button_map: [Option<u8>; XboxControl::COUNT],
     press_raw: u16,
@@ -372,6 +375,7 @@ impl Default for GamepadOptions {
     fn default() -> Self {
         Self {
             analog_map: gamepad::DEFAULT_ANALOG_MAP,
+            right_stick_enabled: false,
             button_map: [None; XboxControl::COUNT],
             press_raw: 50,
             release_raw: 30,
@@ -420,15 +424,29 @@ fn parse_button_map(value: &str) -> Result<[Option<u8>; XboxControl::COUNT]> {
 fn validate_button_map(
     button_map: &[Option<u8>; XboxControl::COUNT],
     analog_map: [u8; 4],
+    right_stick_enabled: bool,
 ) -> Result<()> {
+    let right_map = right_stick_enabled.then_some(gamepad::DEFAULT_RIGHT_STICK_MAP);
+
+    if let Some(right_map) = right_map {
+        for index in right_map {
+            if analog_map.contains(&index) {
+                let key = keymap::by_index(index).map(|entry| entry.name).unwrap_or("?");
+                bail!("physical key '{key}' cannot be shared by the left and right analog sticks");
+            }
+        }
+    }
+
     let mut seen_keys = [false; 256];
     for (slot, key_index) in button_map.iter().enumerate() {
         let Some(key_index) = key_index else { continue };
         let key = keymap::by_index(*key_index)
             .with_context(|| format!("button map key index {key_index} is not supported"))?;
-        if analog_map.contains(key_index) {
+        if analog_map.contains(key_index)
+            || right_map.map(|mapping| mapping.contains(key_index)).unwrap_or(false)
+        {
             let control = XboxControl::from_index(slot).map(XboxControl::token).unwrap_or("?");
-            bail!("physical key '{}' cannot control both the analog stick and Xbox '{control}'", key.name);
+            bail!("physical key '{}' cannot control both an analog stick and Xbox '{control}'", key.name);
         }
         if seen_keys[*key_index as usize] {
             bail!("physical key '{}' is assigned to more than one Xbox control", key.name);
@@ -463,7 +481,7 @@ mod xbox_button_map_tests {
     #[test]
     fn rejects_keyboard_key_reused_by_analog_stick() {
         let map = parse_button_map("34=a").unwrap();
-        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP).is_err());
+        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false).is_err());
     }
 
     #[test]
@@ -474,7 +492,7 @@ mod xbox_button_map_tests {
     #[test]
     fn allows_space_as_a_digital_xbox_button() {
         let map = parse_button_map("83=y").unwrap();
-        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP).is_ok());
+        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false).is_ok());
     }
 
     #[test]
@@ -482,7 +500,20 @@ mod xbox_button_map_tests {
         let map = parse_button_map("17=lt,18=rt").unwrap();
         assert_eq!(map[XboxControl::LeftTrigger as usize], Some(17));
         assert_eq!(map[XboxControl::RightTrigger as usize], Some(18));
-        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP).is_ok());
+        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false).is_ok());
+    }
+
+    #[test]
+    fn arrow_keys_are_reserved_only_when_right_stick_is_enabled() {
+        let map = parse_button_map("90=dpad_up").unwrap();
+        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false).is_ok());
+        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, true).is_err());
+    }
+
+    #[test]
+    fn left_and_right_stick_mappings_must_not_overlap() {
+        let overlap = [gamepad::INDEX_UP, gamepad::INDEX_A, gamepad::INDEX_S, gamepad::INDEX_D];
+        assert!(validate_button_map(&[None; XboxControl::COUNT], overlap, true).is_err());
     }
 }
 
@@ -524,6 +555,7 @@ impl GamepadOptions {
                 "--raw" => options.raw = true,
                 "--trace-axes" => options.trace_axes = true,
                 "--no-block-keys" => options.block_analog_keys = false,
+                "--right-stick" => options.right_stick_enabled = true,
                 "--button-map" => {
                     let value = args.get(index + 1).context("--button-map requires KEY_INDEX=CONTROL pairs or 'none'")?;
                     options.button_map = parse_button_map(value)?;
@@ -600,7 +632,7 @@ impl GamepadOptions {
                 bail!("--full-mm must be greater than --deadzone-mm");
             }
         }
-        validate_button_map(&options.button_map, options.analog_map)?;
+        validate_button_map(&options.button_map, options.analog_map, options.right_stick_enabled)?;
         Ok(options)
     }
 }
@@ -795,6 +827,9 @@ impl GamepadState {
 
 #[cfg(target_os = "linux")]
 fn run_gamepad(device: &HidDevice, options: GamepadOptions) -> Result<()> {
+    if options.right_stick_enabled {
+        bail!("--right-stick is currently available only in the Windows XInput backend");
+    }
     // Capture the physical keyboard to avoid duplicate HID keyboard events.
     let _physical_grabs: Vec<File> = evdev_grab::grab_physical_keyboard()?;
 
@@ -957,5 +992,12 @@ mod analog_map_tests {
         assert!(parse_analog_map("34,49,50,34").is_err());
         assert!(parse_analog_map("34,49,50,83").is_err());
         assert!(parse_analog_map("34,49,50").is_err());
+    }
+
+    #[test]
+    fn right_stick_is_opt_in_for_the_cli() {
+        assert!(!GamepadOptions::parse(&[]).unwrap().right_stick_enabled);
+        let options = GamepadOptions::parse(&["--right-stick".to_string()]).unwrap();
+        assert!(options.right_stick_enabled);
     }
 }

@@ -34,7 +34,9 @@ Copy-Item $LauncherExe (Join-Path $PackageDir 'Type68-ControlCenter.exe')
 Copy-Item (Join-Path $Root 'Type68-ControlCenter.ps1') $PackageDir
 Copy-Item (Join-Path $Root 'Type68-ControlCenter.cmd') $PackageDir
 Copy-Item (Join-Path $Root 'README-RU-START.md') $PackageDir
-Copy-Item (Join-Path $Root 'CHANGELOG-v0.5.4-RU.md') $PackageDir
+$Changelog = Join-Path $Root "CHANGELOG-v$Version-RU.md"
+if (-not (Test-Path $Changelog)) { throw "Changelog not found: $Changelog" }
+Copy-Item $Changelog $PackageDir
 Copy-Item (Join-Path $Root 'LICENSE') $PackageDir
 Copy-Item (Join-Path $Root 'THIRD-PARTY-NOTICES.md') $PackageDir
 Copy-Item (Join-Path $Root 'profiles\*.json') $ProfilesDir

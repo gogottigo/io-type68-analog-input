@@ -40,7 +40,7 @@ pub fn run_gamepad(device: &HidDevice, options: GamepadOptions) -> Result<()> {
         .context("ViGEmBus created the controller but it did not become ready")?;
 
     // Configure the per-key keyboard -> Xbox button map before installing the global hook.
-    configure_analog_key_mapping(options.analog_map);
+    configure_analog_key_mapping(options.analog_map, options.right_stick_enabled);
     configure_trigger_key_mapping([
         options.button_map[XboxControl::LeftTrigger as usize],
         options.button_map[XboxControl::RightTrigger as usize],
@@ -119,7 +119,7 @@ pub fn run_gamepad(device: &HidDevice, options: GamepadOptions) -> Result<()> {
             Ok(handle) => Some(handle),
             Err(error) => {
                 let _ = send_command(device, SET_SIMULATION_TEST_OFF);
-                let _ = update_gamepad(&mut pad, 0, 0, &[false; XboxControl::COUNT], &[0; 2]);
+                let _ = update_gamepad(&mut pad, (0, 0), (0, 0), &[false; XboxControl::COUNT], &[0; 2]);
                 return Err(error);
             }
         },
@@ -135,7 +135,7 @@ pub fn run_gamepad(device: &HidDevice, options: GamepadOptions) -> Result<()> {
 
     println!("Sending SET_SIMULATION_TEST_OFF (0x67)...");
     let stop_result = send_command(device, SET_SIMULATION_TEST_OFF);
-    let center_result = update_gamepad(&mut pad, 0, 0, &[false; XboxControl::COUNT], &[0; 2]);
+    let center_result = update_gamepad(&mut pad, (0, 0), (0, 0), &[false; XboxControl::COUNT], &[0; 2]);
 
     stream_result?;
     stop_result?;
@@ -153,191 +153,158 @@ fn stream_axes(
     trigger_events: &mpsc::Receiver<(usize, bool)>,
 ) -> Result<()> {
     let mut buffer = [0u8; 65];
-    let mut axes = DirectionalAxes::with_mapping(options.analog_map);
-    axes.set_external_key_state_tracking(options.block_analog_keys);
-    let mut last_axes = (0, 0);
+    let mut left_axes = DirectionalAxes::with_mapping(options.analog_map);
+    left_axes.set_external_key_state_tracking(options.block_analog_keys);
+    let mut right_axes = DirectionalAxes::with_mapping(gamepad::DEFAULT_RIGHT_STICK_MAP);
+    right_axes.set_external_key_state_tracking(options.block_analog_keys);
+    let mut last_left_axes = (0, 0);
+    let mut last_right_axes = (0, 0);
     let mut button_states = [false; XboxControl::COUNT];
     let mut trigger_values = [0u8; 2];
     let mut last_key_states = analog_key_states();
-    // After a physical key-up, ignore any delayed non-zero Hall reports until
-    // the sensor reports its near-zero release position. This prevents a stale
-    // report from reactivating LT/RT after the keyboard hook has released it.
     let mut trigger_waiting_for_zero = [false; 2];
     let mut telemetry_count = 0u64;
     let mut other_count = 0u64;
 
-    println!("Listening for Hall telemetry. Use the four configured physical keys to control the Xbox left stick.");
+    println!("Listening for Hall telemetry. Use the configured movement keys to control the Xbox left stick.");
+    if options.right_stick_enabled {
+        println!("Right stick enabled: Up={}, Left={}, Down={}, Right={}.", analog_key_name(4), analog_key_name(5), analog_key_name(6), analog_key_name(7));
+    } else {
+        println!("Right stick disabled; arrow keys remain native.");
+    }
     if options.block_analog_keys {
-        println!("Physical key up/down events are also tracked; key-up immediately centers that key's sensor.");
+        println!("Physical key up/down events are tracked; selected analog keys are suppressed and key-up immediately centers their sensor.");
         println!("For the full analog range, set movement-key actuation as low as practical in IO Hub (ideally near 0.15 mm).");
     }
 
     while running.load(Ordering::SeqCst) {
-        // A short read timeout lets the hook's key-up events reach the axis state
-        // promptly even when the HID telemetry stream is momentarily quiet.
         let report = crate::hid::read_report(device, &mut buffer, 5)?;
         let now = Instant::now();
 
-        // Preserve every trigger edge, even if a quick tap/release happens
-        // between two HID reads. On key-up, immediately publish zero to XInput.
         for (trigger_slot, is_down) in trigger_events.try_iter() {
-            if trigger_slot >= 2 {
-                continue;
-            }
+            if trigger_slot >= 2 { continue; }
             let label = if trigger_slot == 0 { "LT" } else { "RT" };
             if is_down {
                 trigger_waiting_for_zero[trigger_slot] = false;
-                if options.trace_axes {
-                    println!("TRIGGER KEY {label} down; analog samples enabled");
-                }
+                if options.trace_axes { println!("TRIGGER KEY {label} down; analog samples enabled"); }
             } else {
                 trigger_waiting_for_zero[trigger_slot] = true;
                 if trigger_values[trigger_slot] != 0 {
                     trigger_values[trigger_slot] = 0;
-                    update_gamepad(pad, last_axes.0, last_axes.1, &button_states, &trigger_values)?;
+                    update_gamepad(pad, last_left_axes, last_right_axes, &button_states, &trigger_values)?;
                 }
-                if options.trace_axes {
-                    println!("TRIGGER KEY {label} up -> forced 0/255; waiting for sensor zero");
-                }
+                if options.trace_axes { println!("TRIGGER KEY {label} up -> forced 0/255; waiting for sensor zero"); }
             }
         }
 
         if let Some(report) = report {
             if let Some(frame) = telemetry::decode(&report) {
                 telemetry_count += 1;
-                let slot = analog_key_slot(frame.key_index, options.analog_map);
-                // With key blocking enabled, only accept travel while Windows
-                // reports the physical key as down. The first telemetry frames
-                // can precede WM_KEYDOWN; a later frame will update the axis.
-                let frame_key_states = if options.block_analog_keys {
-                    analog_key_states()
-                } else {
-                    [true; 8]
-                };
+                let left_slot = analog_key_slot(frame.key_index, options.analog_map);
+                let right_slot = if options.right_stick_enabled {
+                    analog_key_slot(frame.key_index, gamepad::DEFAULT_RIGHT_STICK_MAP).map(|slot| slot + 4)
+                } else { None };
+                let configured_slot = left_slot.or(right_slot);
+                let frame_key_states = if options.block_analog_keys { analog_key_states() } else { [true; 8] };
                 let accept_frame = !options.block_analog_keys
-                    || slot.map(|i| frame_key_states[i]).unwrap_or(false);
+                    || configured_slot.map(|slot| frame_key_states[slot]).unwrap_or(false);
+
                 if accept_frame {
-                    if let Some((x, y)) = axes.update_with_socd(
-                        frame,
-                        options.deadzone_raw,
-                        options.full_stroke_raw,
-                        options.socd_mode,
-                    ) {
-                        if options.trace_axes && last_axes != (x, y) {
-                            println!(
-                                "AXIS input_index={} stroke={:.2} mm -> X={} Y={} (XInput Y={})",
-                                frame.key_index,
-                                frame.stroke_mm(),
-                                x,
-                                y,
-                                -y
-                            );
+                    if left_slot.is_some() {
+                        if let Some((x, y)) = left_axes.update_with_socd(frame, options.deadzone_raw, options.full_stroke_raw, options.socd_mode) {
+                            if options.trace_axes && last_left_axes != (x, y) {
+                                println!("LEFT AXIS input_index={} stroke={:.2} mm -> X={} Y={} (XInput Y={})", frame.key_index, frame.stroke_mm(), x, y, -y);
+                            }
+                            if last_left_axes != (x, y) {
+                                update_gamepad(pad, (x, y), last_right_axes, &button_states, &trigger_values)?;
+                                last_left_axes = (x, y);
+                            }
                         }
-                        if last_axes != (x, y) {
-                            update_gamepad(pad, x, y, &button_states, &trigger_values)?;
-                            last_axes = (x, y);
+                    }
+                    if right_slot.is_some() {
+                        if let Some((x, y)) = right_axes.update_with_socd(frame, options.deadzone_raw, options.full_stroke_raw, options.socd_mode) {
+                            if options.trace_axes && last_right_axes != (x, y) {
+                                println!("RIGHT AXIS input_index={} stroke={:.2} mm -> RX={} RY={} (XInput RY={})", frame.key_index, frame.stroke_mm(), x, y, -y);
+                            }
+                            if last_right_axes != (x, y) {
+                                update_gamepad(pad, last_left_axes, (x, y), &button_states, &trigger_values)?;
+                                last_right_axes = (x, y);
+                            }
                         }
                     }
                 }
 
-                // LT/RT are analog sensors. Their values must come from Hall telemetry
-                // directly, not be gated by WM_KEYDOWN. Windows only emits WM_KEYDOWN
-                // after the IO Hub digital actuation point, which can discard the initial
-                // portion of analog travel and make a trigger appear binary. The keyboard
-                // hook still suppresses the native key once Windows emits its key event.
                 if let Some(trigger_slot) = trigger_slot(frame.key_index, options.button_map) {
                     let label = if trigger_slot == 0 { "LT" } else { "RT" };
                     let was_waiting_for_zero = trigger_waiting_for_zero[trigger_slot];
-                    if !trigger_sample_allowed(
-                        &mut trigger_waiting_for_zero[trigger_slot],
-                        frame.stroke_raw,
-                        options.deadzone_raw,
-                    ) {
-                        if options.trace_axes {
-                            println!("TRIGGER {label} ignored delayed sample: {} raw while waiting for zero", frame.stroke_raw);
-                        }
+                    if !trigger_sample_allowed(&mut trigger_waiting_for_zero[trigger_slot], frame.stroke_raw, options.deadzone_raw) {
+                        if options.trace_axes { println!("TRIGGER {label} ignored delayed sample: {} raw while waiting for zero", frame.stroke_raw); }
                     } else {
-                        if was_waiting_for_zero && options.trace_axes {
-                            println!("TRIGGER {label} sensor returned to zero ({} raw); re-armed", frame.stroke_raw);
-                        }
-                        let value = gamepad::normalize_trigger_value(
-                            frame.stroke_raw,
-                            frame.max_stroke_raw,
-                            options.full_stroke_raw,
-                            options.deadzone_raw,
-                        );
+                        if was_waiting_for_zero && options.trace_axes { println!("TRIGGER {label} sensor returned to zero ({} raw); re-armed", frame.stroke_raw); }
+                        let value = gamepad::normalize_trigger_value(frame.stroke_raw, frame.max_stroke_raw, options.full_stroke_raw, options.deadzone_raw);
                         if trigger_values[trigger_slot] != value {
                             trigger_values[trigger_slot] = value;
-                            update_gamepad(pad, last_axes.0, last_axes.1, &button_states, &trigger_values)?;
-                            if options.trace_axes {
-                                println!("TRIGGER {label} index={} stroke={:.2} mm raw={} max={} -> {value}/255 (LT={}/255 RT={}/255)", frame.key_index, frame.stroke_mm(), frame.stroke_raw, frame.max_stroke_raw, trigger_values[0], trigger_values[1]);
-                            }
+                            update_gamepad(pad, last_left_axes, last_right_axes, &button_states, &trigger_values)?;
+                            if options.trace_axes { println!("TRIGGER {label} index={} stroke={:.2} mm raw={} max={} -> {value}/255 (LT={}/255 RT={}/255)", frame.key_index, frame.stroke_mm(), frame.stroke_raw, frame.max_stroke_raw, trigger_values[0], trigger_values[1]); }
                         }
                     }
                 }
             } else {
                 other_count += 1;
-                if options.raw {
-                    println!(
-                        "RX {}",
-                        report.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
-                    );
-                }
+                if options.raw { println!("RX {}", report.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")); }
             }
         }
 
-        // Take a fresh snapshot after processing the report. This catches a
-        // key-up racing with the HID read and prevents delayed nonzero frames
-        // from leaving the corresponding virtual direction active.
         if options.block_analog_keys {
             let key_states = analog_key_states();
             for slot in 0..8 {
                 if last_key_states[slot] != key_states[slot] && options.trace_axes {
-                    println!(
-                        "KEY {} {}",
-                        analog_key_name(slot),
-                        if key_states[slot] { "down" } else { "up" }
-                    );
+                    println!("KEY {} {}", analog_key_name(slot), if key_states[slot] { "down" } else { "up" });
                 }
             }
-            if let Some((x, y)) = axes.clear_released_keys_with_socd(
-                key_states,
-                options.deadzone_raw,
-                options.socd_mode,
-            ) {
-                if last_axes != (x, y) {
-                    update_gamepad(pad, x, y, &button_states, &trigger_values)?;
-                    last_axes = (x, y);
-                    if options.trace_axes {
-                        println!("AXIS key-up -> X={} Y={} (XInput Y={})", x, y, -y);
+            if let Some((x, y)) = left_axes.clear_released_keys_with_socd(key_states, options.deadzone_raw, options.socd_mode) {
+                if last_left_axes != (x, y) {
+                    update_gamepad(pad, (x, y), last_right_axes, &button_states, &trigger_values)?;
+                    last_left_axes = (x, y);
+                    if options.trace_axes { println!("LEFT AXIS key-up -> X={} Y={} (XInput Y={})", x, y, -y); }
+                }
+            }
+            if options.right_stick_enabled {
+                let right_key_states: [bool; 8] = std::array::from_fn(|slot| if slot < 4 { key_states[slot + 4] } else { false });
+                if let Some((x, y)) = right_axes.clear_released_keys_with_socd(right_key_states, options.deadzone_raw, options.socd_mode) {
+                    if last_right_axes != (x, y) {
+                        update_gamepad(pad, last_left_axes, (x, y), &button_states, &trigger_values)?;
+                        last_right_axes = (x, y);
+                        if options.trace_axes { println!("RIGHT AXIS key-up -> RX={} RY={} (XInput RY={})", x, y, -y); }
                     }
                 }
             }
             last_key_states = key_states;
-        } else if let Some((x, y)) = axes.expire_stale_with_socd(
-            now,
-            options.deadzone_raw,
-            options.socd_mode,
-        ) {
-            if options.trace_axes && last_axes != (x, y) {
-                println!("AXIS stale-timeout -> X={} Y={} (XInput Y={})", x, y, -y);
+        } else {
+            if let Some((x, y)) = left_axes.expire_stale_with_socd(now, options.deadzone_raw, options.socd_mode) {
+                if options.trace_axes && last_left_axes != (x, y) { println!("LEFT AXIS stale-timeout -> X={} Y={} (XInput Y={})", x, y, -y); }
+                if last_left_axes != (x, y) {
+                    update_gamepad(pad, (x, y), last_right_axes, &button_states, &trigger_values)?;
+                    last_left_axes = (x, y);
+                }
             }
-            if last_axes != (x, y) {
-                update_gamepad(pad, x, y, &button_states, &trigger_values)?;
-                last_axes = (x, y);
+            if options.right_stick_enabled {
+                if let Some((x, y)) = right_axes.expire_stale_with_socd(now, options.deadzone_raw, options.socd_mode) {
+                    if options.trace_axes && last_right_axes != (x, y) { println!("RIGHT AXIS stale-timeout -> RX={} RY={} (XInput RY={})", x, y, -y); }
+                    if last_right_axes != (x, y) {
+                        update_gamepad(pad, last_left_axes, (x, y), &button_states, &trigger_values)?;
+                        last_right_axes = (x, y);
+                    }
+                }
             }
         }
 
-        // Drain all keyboard-to-Xbox transitions. The hook emits down/up events,
-        // so brief taps are preserved even when they happen between HID reports.
         for (control, is_down) in button_events.try_iter() {
             let slot = control as usize;
             if button_states[slot] != is_down {
                 button_states[slot] = is_down;
-                update_gamepad(pad, last_axes.0, last_axes.1, &button_states, &trigger_values)?;
-                if options.trace_axes {
-                    println!("BUTTON Xbox-{} {}", control.token(), if is_down { "down" } else { "up" });
-                }
+                update_gamepad(pad, last_left_axes, last_right_axes, &button_states, &trigger_values)?;
+                if options.trace_axes { println!("BUTTON Xbox-{} {}", control.token(), if is_down { "down" } else { "up" }); }
             }
         }
     }
@@ -413,18 +380,20 @@ fn analog_key_name(slot: usize) -> &'static str {
 
 fn update_gamepad(
     pad: &mut VirtualXbox360,
-    x: i32,
-    y: i32,
+    left_axes: (i32, i32),
+    right_axes: (i32, i32),
     button_states: &[bool; XboxControl::COUNT],
     trigger_values: &[u8; 2],
 ) -> Result<()> {
     let mut report = XGamepad::default();
     report.left_trigger = trigger_values[0];
     report.right_trigger = trigger_values[1];
-    report.thumb_lx = x.clamp(-AXIS_MAX, AXIS_MAX) as i16;
+    report.thumb_lx = left_axes.0.clamp(-AXIS_MAX, AXIS_MAX) as i16;
     // DirectionalAxes uses Linux-style ABS_Y (negative means up), while
     // XInput uses positive Y for up, so invert the vertical component.
-    report.thumb_ly = (-y).clamp(-AXIS_MAX, AXIS_MAX) as i16;
+    report.thumb_ly = (-left_axes.1).clamp(-AXIS_MAX, AXIS_MAX) as i16;
+    report.thumb_rx = right_axes.0.clamp(-AXIS_MAX, AXIS_MAX) as i16;
+    report.thumb_ry = (-right_axes.1).clamp(-AXIS_MAX, AXIS_MAX) as i16;
 
     let mut buttons = 0u16;
     for control in XboxControl::ALL {
@@ -457,7 +426,7 @@ fn update_gamepad(
         .context("failed to update the virtual Xbox 360 controller")
 }
 
-// --- Best-effort system-wide suppression of the four configured analog keys ---
+// --- Best-effort system-wide suppression of up to eight configured analog keys ---
 // A low-level keyboard hook runs before normal keyboard delivery. It is not a
 // keyboard filter driver; Raw Input consumers may still observe the hardware
 // reports, so this needs an actual game test before we claim universal blocking.
@@ -482,21 +451,27 @@ type LResult = isize;
 
 type HookProc = Option<unsafe extern "system" fn(i32, WParam, LParam) -> LResult>;
 
-// Direction slot order must match DirectionalAxes: Forward, Left, Backward, Right.
-// The 8-entry state array retains the previous backend state shape; entries 4..8 stay false.
+// Direction slot order: left stick Forward, Left, Backward, Right, then
+// right stick Forward, Left, Backward, Right. The right-stick entries are
+// disabled by storing u8::MAX when the optional arrow-key stick is off.
 static ANALOG_KEYS_DOWN: [AtomicBool; 8] = [
     AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false),
     AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false),
 ];
-static ANALOG_KEY_INDICES: [AtomicU8; 4] = [
+static ANALOG_KEY_INDICES: [AtomicU8; 8] = [
     AtomicU8::new(gamepad::INDEX_W),
     AtomicU8::new(gamepad::INDEX_A),
     AtomicU8::new(gamepad::INDEX_S),
     AtomicU8::new(gamepad::INDEX_D),
+    AtomicU8::new(u8::MAX),
+    AtomicU8::new(u8::MAX),
+    AtomicU8::new(u8::MAX),
+    AtomicU8::new(u8::MAX),
 ];
 
-fn configure_analog_key_mapping(mapping: [u8; 4]) {
-    for (slot, index) in mapping.into_iter().enumerate() {
+fn configure_analog_key_mapping(mapping: [u8; 4], right_stick_enabled: bool) {
+    let right_mapping = if right_stick_enabled { gamepad::DEFAULT_RIGHT_STICK_MAP } else { [u8::MAX; 4] };
+    for (slot, index) in mapping.into_iter().chain(right_mapping).enumerate() {
         ANALOG_KEY_INDICES[slot].store(index, Ordering::SeqCst);
     }
     for state in &ANALOG_KEYS_DOWN {
@@ -778,6 +753,17 @@ mod layout_hook_tests {
         assert_eq!(analog_key_slot(gamepad::INDEX_UP, custom), Some(0));
         assert_eq!(analog_key_slot(gamepad::INDEX_RIGHT, custom), Some(3));
         assert_eq!(analog_key_slot(gamepad::INDEX_W, custom), None);
+    }
+
+    #[test]
+    fn arrow_key_stick_indices_are_appended_after_left_stick_slots() {
+        let left = gamepad::DEFAULT_ANALOG_MAP;
+        let right = gamepad::DEFAULT_RIGHT_STICK_MAP;
+        assert_eq!(analog_key_slot(gamepad::INDEX_W, left), Some(0));
+        assert_eq!(analog_key_slot(gamepad::INDEX_UP, right).map(|slot| slot + 4), Some(4));
+        assert_eq!(analog_key_slot(gamepad::INDEX_LEFT, right).map(|slot| slot + 4), Some(5));
+        assert_eq!(analog_key_slot(gamepad::INDEX_DOWN, right).map(|slot| slot + 4), Some(6));
+        assert_eq!(analog_key_slot(gamepad::INDEX_RIGHT, right).map(|slot| slot + 4), Some(7));
     }
 
     #[test]

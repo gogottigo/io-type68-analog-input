@@ -44,6 +44,9 @@ impl Default for SocdMode {
 /// Default analog layout: Forward, Left, Backward, Right.
 pub const DEFAULT_ANALOG_MAP: [u8; 4] = [INDEX_W, INDEX_A, INDEX_S, INDEX_D];
 
+/// Optional Windows right-stick layout: Forward, Left, Backward, Right (arrow keys).
+pub const DEFAULT_RIGHT_STICK_MAP: [u8; 4] = [INDEX_UP, INDEX_LEFT, INDEX_DOWN, INDEX_RIGHT];
+
 /// True when a telemetry key is part of the default WASD analog layout.
 pub fn is_analog_index(index: u8) -> bool {
     is_analog_index_in(index, DEFAULT_ANALOG_MAP)
@@ -380,6 +383,15 @@ mod tests {
         let mut axes = DirectionalAxes::with_mapping([INDEX_UP, INDEX_LEFT, INDEX_DOWN, INDEX_RIGHT]);
         assert_eq!(axes.update(frame(INDEX_UP, 400, 400), 0, None), Some((0, -32_767)));
         assert_eq!(axes.update(frame(INDEX_LEFT, 400, 400), 0, None), Some((-23_169, -23_169)));
+    }
+
+    #[test]
+    fn default_right_stick_map_uses_the_four_arrow_keys() {
+        let mut axes = DirectionalAxes::with_mapping(DEFAULT_RIGHT_STICK_MAP);
+        assert_eq!(axes.update(frame(INDEX_UP, 400, 400), 0, None), Some((0, -AXIS_MAX)));
+        assert_eq!(axes.update(frame(INDEX_RIGHT, 400, 400), 0, None), Some((23_169, -23_169)));
+        assert_eq!(axes.update(frame(INDEX_UP, 0, 400), 0, None), Some((AXIS_MAX, 0)));
+        assert_eq!(axes.update(frame(INDEX_RIGHT, 0, 400), 0, None), Some((0, 0)));
     }
 
     #[test]
