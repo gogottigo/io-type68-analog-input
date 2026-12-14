@@ -1,24 +1,56 @@
-# Type68 Control Center
+# Аналоговый ввод для IO by Red Square Type 68 Magnetic
 
-Windows/Linux userspace driver and WPF control center for **IO Type 68 Magnetic** (`VID 0x0C45`, `PID 0x0256`). The Windows distribution turns the keyboard's Hall-effect telemetry into a virtual Xbox 360 controller (XInput) through ViGEmBus.
+Неофициальный open-source проект для владельцев **IO by Red Square Type 68 Magnetic**. Программа считывает данные о ходе магнитных переключателей и передаёт их играм как аналоговый ввод — через виртуальный геймпад Xbox 360.
 
-The project reads Hall-effect travel telemetry from the vendor HID interface. On Linux it publishes virtual keyboard/gamepad devices through `/dev/uinput`; on Windows it can publish an XInput-compatible virtual Xbox 360 controller through ViGEmBus.
+*Analog input for the IO by Red Square Type 68 Magnetic keyboard.*
 
-## Готовая сборка для Windows (пользователям)
+> **Статус проекта: экспериментальный.** Это пользовательская разработка, не официальный софт Red Square и не продукт производителя клавиатуры. Совместимость проверяется на конкретной модели Type 68 Magnetic.
 
-**Требования:** Windows 10/11 x64 и отдельно установленный ViGEmBus 1.22.0. Rust, Cargo, Visual Studio Build Tools и Node.js для обычного использования не нужны.
+## Что умеет программа
 
-Открой [GitHub Actions](https://github.com/gogottigo/type68-control-center/actions/workflows/bootstrap.yml), выбери успешный запуск **Windows build and release**, затем скачай artifact `Type68-ControlCenter-v0.5.4-win-x64` из блока Summary. Распакуй ZIP один раз и запусти **`Type68-ControlCenter.exe`**. Это графический запускатель панели. `target/release/type68-driver.exe` — внутренний backend, его не нужно запускать вручную. Альтернативный запуск через `Type68-ControlCenter.cmd` тоже поддерживается. Перед первым запуском отдельно установи ViGEmBus 1.22.0 по ссылке из `README-RU-START.md`.
+- Преобразует ход магнитных переключателей в аналоговые оси левого стика.
+- Создаёт виртуальный **Xbox 360 Controller (XInput)** для игр Windows.
+- Позволяет назначать физические клавиши на кнопки Xbox, включая аналоговые LT/RT.
+- Настраивает полный ход, мёртвую зону и обработку противоположных направлений (SOCD).
+- Сохраняет отдельные раскладки в JSON-профилях.
+- Содержит экспериментальный Linux backend с виртуальными устройствами через `uinput`.
 
-Пошаговая инструкция, информация о системном перехвате назначенных клавиш и устранение типичных проблем находятся в `README-RU-START.md`.
+## Совместимость
 
-## Сборка и публикация
+- **Клавиатура:** IO by Red Square Type 68 Magnetic, vendor HID `VID:PID 0C45:0256`.
+- **Windows:** Windows 10/11 x64; графическая панель WPF и виртуальный Xbox 360 через ViGEmBus.
+- **Linux:** экспериментальный консольный backend; это не полный аналог Windows GUI.
+- Совместимость с другими клавиатурами Red Square и другими Hall Effect-моделями **не подтверждена**.
 
-GitHub Actions запускает `cargo test --locked`, оптимизированную Windows x64 release-сборку и упаковку пользовательского ZIP. Для повторной сборки выбери **Run workflow**. Чтобы создать GitHub Pre-release, запусти workflow вручную и установи `publish_release` в true; тег по умолчанию — `v0.5.4`. Публикация тега `v*` также автоматически создаёт Pre-release. Файл `Cargo.lock` хранится в репозитории для воспроизводимой разрешённой версии зависимостей.
+Программа работает с телеметрией клавиатуры и не заменяет IO Hub. Она не настраивает точку срабатывания, Rapid Trigger, подсветку, макросы или постоянные параметры клавиатуры.
 
-Текущая версия `v0.5.4` — кандидат на пользовательский релиз. Она прошла Windows CI, но перед объявлением стабильного выпуска всё ещё нужна проверка на реальной клавиатуре, включая отпускание LT/RT в GTA IV.
+## Скачать и запустить (Windows)
 
-## Commands
+Последняя опубликованная сборка: **[v0.5.4-fix2 — GitHub Releases](https://github.com/gogottigo/type68-control-center/releases/tag/v0.5.4-fix2)**.
+
+1. Установи [ViGEmBus 1.22.0](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0).
+2. Скачай ZIP из раздела Assets и полностью распакуй его в обычную папку.
+3. Закрой IO Hub, если он открыт.
+4. Запусти `Type68-ControlCenter.exe` из корня распакованной папки.
+5. Нажми «Проверить устройство», затем запусти виртуальный контроллер и проверь его через `joy.cpl`.
+
+`target/release/type68-driver.exe` — служебный backend, его не нужно запускать вручную. Альтернативный запуск панели — `Type68-ControlCenter.cmd`. Подробности и устранение неполадок: [README-RU-START.md](README-RU-START.md).
+
+ViGEmBus 1.22.0 — последняя официальная версия проекта ViGEmBus; сам проект архивирован и больше не развивается. Учитывай это ограничение при установке.
+
+## Сборка из исходников
+
+Для Windows x64 нужны Rust 1.85+ и Visual Studio Build Tools с компонентом **Desktop development with C++** и Windows SDK.
+
+```powershell
+cargo test --locked
+cargo build --release --locked --bins
+.\package-windows.ps1
+```
+
+Готовый ZIP появится в папке `dist`. Для подробной сборки backend и запуска диагностических режимов смотри технические разделы ниже.
+
+## Команды и технические заметки
 
 ```bash
 cargo test
