@@ -27,7 +27,7 @@
 
 ## Скачать и запустить (Windows)
 
-Последняя сборка: **[v0.6.1 — GitHub Releases](https://github.com/gogottigo/io-type68-analog-input/releases/tag/v0.6.1)**.
+Последняя сборка: **[v0.6.2 — GitHub Releases](https://github.com/gogottigo/io-type68-analog-input/releases/tag/v0.6.2)**.
 
 1. Установи [ViGEmBus 1.22.0](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0).
 2. Скачай ZIP из раздела Assets и полностью распакуй его в обычную папку.
