@@ -759,4 +759,9 @@ $Window.Add_Closing({
   }
 })
 
+if ($env:TYPE68_SMOKE_TEST -eq '1') {
+  Write-Output 'TYPE68_SMOKE_TEST_OK'
+  return
+}
+
 [void]$Window.ShowDialog()
