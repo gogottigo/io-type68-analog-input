@@ -34,7 +34,7 @@ jobs:
 
           if (Test-Path $zipPath) {
             $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
-            if ($actualHash -ne 'd442f563a033880085400880319e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
+            if ($actualHash -ne 'd442f563a033880085400880314e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
               throw "Source archive SHA-256 mismatch: $actualHash"
             }
           } else {
@@ -50,7 +50,7 @@ jobs:
             if ($archiveBytes.Length -ne 77175) { throw "Unexpected source ZIP size: $($archiveBytes.Length)." }
             [IO.File]::WriteAllBytes($zipPath, $archiveBytes)
             $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
-            if ($actualHash -ne 'd442f563a033880085400880319e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
+            if ($actualHash -ne 'd442f563a033880085400880314e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
               throw "Source archive SHA-256 mismatch: $actualHash"
             }
           }
