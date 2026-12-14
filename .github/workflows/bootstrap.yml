@@ -134,13 +134,32 @@ jobs:
           path: dist/Type68-ControlCenter-v0.5.4-win-x64/
           if-no-files-found: error
           compression-level: 0
+      - name: Resolve release tag
+        id: release-meta
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/publish/') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        shell: pwsh
+        env:
+          REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $tag = $env:REQUESTED_RELEASE_TAG
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            if ($env:GITHUB_REF -like 'refs/tags/*') {
+              $tag = $env:GITHUB_REF_NAME
+            } elseif ($env:GITHUB_REF -like 'refs/heads/publish/*') {
+              $tag = $env:GITHUB_REF_NAME.Substring('publish/'.Length)
+            } else {
+              $tag = 'v0.5.4'
+            }
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/publish/') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'v0.5.4' }}
+          tag_name: ${{ steps.release-meta.outputs.tag }}
           target_commitish: main
-          name: Type68 Control Center ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'v0.5.4' }}
+          name: Type68 Control Center ${{ steps.release-meta.outputs.tag }}
           body_path: CHANGELOG-v0.5.4-RU.md
           files: dist/*.zip
           prerelease: true
