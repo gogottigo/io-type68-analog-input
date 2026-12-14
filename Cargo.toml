@@ -1,0 +1,25 @@
+[package]
+name = "type68-driver"
+version = "0.5.4"
+edition = "2021"
+rust-version = "1.85"
+description = "Experimental Rust HID telemetry reader for IO Type 68 Magnetic"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0"
+ctrlc = "3.4"
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-static-hidraw"] }
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Win32 HIDAPI backend, avoiding the bundled C backend on Windows.
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
+# ViGEmBus XInput-compatible virtual Xbox 360 target.
+vigem-client = "0.1.4"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

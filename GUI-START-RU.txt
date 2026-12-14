@@ -1,0 +1,13 @@
+TYPE68 CONTROL CENTER — пользовательский запуск (v0.5.4)
+
+Пользователю GitHub Release:
+1. Установи ViGEmBus 1.22.0 с официальной страницы: https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0
+2. Распакуй ZIP целиком.
+3. Закрой IO Hub.
+4. Запусти Type68-ControlCenter.cmd.
+5. Нажми «Проверить устройство», выбери профиль и запусти контроллер.
+6. Останавливай драйвер кнопкой «Остановить».
+
+Для разработки: клонируй исходный репозиторий и установи Rust 1.85+ и Visual Studio Build Tools с компонентом Desktop development with C++. Затем запусти build-windows.ps1.
+
+Подробная пользовательская инструкция: README-RU-START.md.

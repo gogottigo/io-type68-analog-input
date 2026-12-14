@@ -1,0 +1,30 @@
+{
+  "FullMm": "3.58",
+  "DeadzoneMm": "0.15",
+  "Socd": "subtract",
+  "BlockAnalogKeys": true,
+  "TraceAxes": false,
+  "ButtonMap": {
+    "a": -1,
+    "b": -1,
+    "x": -1,
+    "y": -1,
+    "lb": -1,
+    "rb": -1,
+    "lt": -1,
+    "rt": -1,
+    "dpad_up": -1,
+    "dpad_down": -1,
+    "dpad_left": -1,
+    "dpad_right": -1,
+    "start": -1,
+    "back": -1,
+    "left_thumb": -1,
+    "right_thumb": -1,
+    "guide": -1
+  },
+  "ForwardKey": 34,
+  "LeftKey": 49,
+  "BackwardKey": 50,
+  "RightKey": 51
+}
