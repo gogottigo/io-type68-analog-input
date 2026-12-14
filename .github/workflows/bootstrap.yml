@@ -34,23 +34,23 @@ jobs:
 
           if (Test-Path $zipPath) {
             $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
-            if ($actualHash -ne 'd442f563a033880085400880314e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
+            if ($actualHash -ne 'd442f563a033880085400880319e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
               throw "Source archive SHA-256 mismatch: $actualHash"
             }
           } else {
             $parts = @(Get-ChildItem -Path $PayloadDir -Filter 'chunk-*.b64' -File | Sort-Object Name)
-            if ($parts.Count -lt 14) {
-              Write-Host "Source archive is incomplete ($($parts.Count)/14 chunks); waiting for the complete payload."
+            if ($parts.Count -lt 19) {
+              Write-Host "Source archive is incomplete ($($parts.Count)/19 chunks); waiting for the complete payload."
               "ready=false" >> $env:GITHUB_OUTPUT
               exit 0
             }
-            if ($parts.Count -ne 14) { throw "Expected 14 archive chunks, got $($parts.Count)." }
+            if ($parts.Count -ne 19) { throw "Expected 19 archive chunks, got $($parts.Count)." }
             $encoded = ($parts | ForEach-Object { (Get-Content -Raw -Path $_.FullName).Trim() }) -join ''
             $archiveBytes = [Convert]::FromBase64String($encoded)
             if ($archiveBytes.Length -ne 77175) { throw "Unexpected source ZIP size: $($archiveBytes.Length)." }
             [IO.File]::WriteAllBytes($zipPath, $archiveBytes)
             $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
-            if ($actualHash -ne 'd442f563a033880085400880314e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
+            if ($actualHash -ne 'd442f563a033880085400880319e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
               throw "Source archive SHA-256 mismatch: $actualHash"
             }
           }
