@@ -27,5 +27,9 @@
   "LeftKey": 49,
   "BackwardKey": 50,
   "RightKey": 51,
-  "RightStickEnabled": true
+  "RightStickEnabled": true,
+  "RightStickForwardKey": 90,
+  "RightStickLeftKey": 88,
+  "RightStickBackwardKey": 89,
+  "RightStickRightKey": 91
 }
