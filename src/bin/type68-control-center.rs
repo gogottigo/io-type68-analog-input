@@ -10,8 +10,10 @@ fn main() {
 
 #[cfg(target_os = "windows")]
 fn launch_control_center() -> Result<(), String> {
-    use std::process::Command;
+    use std::fs::{self, File};
     use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
 
     let executable = std::env::current_exe()
         .map_err(|error| format!("Не удалось определить путь к программе: {error}"))?;
@@ -27,16 +29,29 @@ fn launch_control_center() -> Result<(), String> {
         ));
     }
 
+    let logs_dir = package_dir.join("logs");
+    fs::create_dir_all(&logs_dir)
+        .map_err(|error| format!("Не удалось создать папку журналов {}: {error}", logs_dir.display()))?;
+    let stdout_path = logs_dir.join("launcher.stdout.log");
+    let stderr_path = logs_dir.join("launcher.stderr.log");
+    let stdout_file = File::create(&stdout_path)
+        .map_err(|error| format!("Не удалось создать журнал {}: {error}", stdout_path.display()))?;
+    let stderr_file = File::create(&stderr_path)
+        .map_err(|error| format!("Не удалось создать журнал {}: {error}", stderr_path.display()))?;
+
+    // CREATE_NO_WINDOW suppresses the PowerShell console. Do not pass
+    // -WindowStyle Hidden: it can also affect the first WPF window shown
+    // by the PowerShell process.
     let status = Command::new("powershell.exe")
         .arg("-NoProfile")
         .arg("-STA")
         .arg("-ExecutionPolicy")
         .arg("Bypass")
-        .arg("-WindowStyle")
-        .arg("Hidden")
         .arg("-File")
         .arg(&script)
         .current_dir(package_dir)
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .status()
         .map_err(|error| format!(
@@ -45,13 +60,45 @@ fn launch_control_center() -> Result<(), String> {
         ))?;
 
     if !status.success() {
+        let stdout = read_log(&stdout_path);
+        let stderr = read_log(&stderr_path);
+        let details = [stderr.trim(), stdout.trim()]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let details = if details.is_empty() {
+            "PowerShell не записал текст ошибки. Попробуй запустить Type68-ControlCenter.cmd из этой же папки.".to_string()
+        } else {
+            truncate_chars(&details, 3500)
+        };
+
         return Err(format!(
-            "Панель управления завершилась с кодом {}.\n\nПроверь Type68-ControlCenter.ps1 и журнал событий Windows.",
-            status.code().map_or_else(|| "неизвестно".to_string(), |code| code.to_string())
+            "Панель управления завершилась с кодом {}.\n\nПодробности:\n{}\n\nПолные журналы:\n{}\n{}",
+            status.code().map_or_else(|| "неизвестно".to_string(), |code| code.to_string()),
+            details,
+            stdout_path.display(),
+            stderr_path.display()
         ));
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn read_log(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+#[cfg(target_os = "windows")]
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let result: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{result}\n… (полный текст находится в logs)")
+    } else {
+        result
+    }
 }
 
 #[cfg(target_os = "windows")]
