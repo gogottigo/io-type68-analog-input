@@ -14,7 +14,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Type68 Control Center" Height="800" Width="1080"
+        Title="Аналоговый ввод — IO Type 68 Magnetic" Height="800" Width="1080"
         MinHeight="680" MinWidth="940" WindowStartupLocation="CenterScreen"
         Background="#0B1020" Foreground="#E8EDF7" FontFamily="Segoe UI">
   <Window.Resources>
