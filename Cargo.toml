@@ -3,7 +3,7 @@ name = "type68-driver"
 version = "0.5.4"
 edition = "2021"
 rust-version = "1.85"
-description = "Experimental Rust HID telemetry reader for IO Type 68 Magnetic"
+description = "Неофициальный аналоговый игровой ввод для IO by Red Square Type 68 Magnetic"
 license = "MIT"
 
 [dependencies]
