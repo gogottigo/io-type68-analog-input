@@ -1,0 +1,1 @@
+Publish Type68 Control Center v0.5.4-fix2 after GUI startup diagnostics and WPF smoke test.
