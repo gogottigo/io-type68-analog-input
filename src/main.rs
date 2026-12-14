@@ -106,7 +106,9 @@ fn print_help() {
     println!("    --socd MODE        Opposing keys: subtract (default), neutral, or last");
     println!("    --analog-map KEYS  Four firmware key indices: forward,left,back,right (default: 34,49,50,51 = WASD)");
     #[cfg(target_os = "windows")]
-    println!("    --right-stick      Enable a second analog stick using the four arrow keys");
+    println!("    --right-stick      Enable a second analog stick (default mapping: arrow keys)");
+    #[cfg(target_os = "windows")]
+    println!("    --right-analog-map KEYS  Four firmware key indices for the right stick: forward,left,back,right (default: 90,88,89,91)");
     #[cfg(target_os = "windows")]
     println!("    --no-block-keys    Do not suppress the four selected analog keys (diagnostics only)");
     println!("    --button-map MAP   Map physical Type68 keys to Xbox controls (LT/RT use analog travel 0..255; e.g. 83=y,17=lt)");
@@ -357,6 +359,7 @@ impl XboxControl {
 #[derive(Debug, Clone, Copy)]
 struct GamepadOptions {
     analog_map: [u8; 4],
+    right_analog_map: [u8; 4],
     right_stick_enabled: bool,
     /// Per-Xbox-control physical IO Type 68 telemetry key index.
     button_map: [Option<u8>; XboxControl::COUNT],
@@ -375,6 +378,7 @@ impl Default for GamepadOptions {
     fn default() -> Self {
         Self {
             analog_map: gamepad::DEFAULT_ANALOG_MAP,
+            right_analog_map: gamepad::DEFAULT_RIGHT_STICK_MAP,
             right_stick_enabled: false,
             button_map: [None; XboxControl::COUNT],
             press_raw: 50,
@@ -425,8 +429,9 @@ fn validate_button_map(
     button_map: &[Option<u8>; XboxControl::COUNT],
     analog_map: [u8; 4],
     right_stick_enabled: bool,
+    right_analog_map: [u8; 4],
 ) -> Result<()> {
-    let right_map = right_stick_enabled.then_some(gamepad::DEFAULT_RIGHT_STICK_MAP);
+    let right_map = right_stick_enabled.then_some(right_analog_map);
 
     if let Some(right_map) = right_map {
         for index in right_map {
@@ -481,7 +486,7 @@ mod xbox_button_map_tests {
     #[test]
     fn rejects_keyboard_key_reused_by_analog_stick() {
         let map = parse_button_map("34=a").unwrap();
-        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false).is_err());
+        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false, gamepad::DEFAULT_RIGHT_STICK_MAP).is_err());
     }
 
     #[test]
@@ -507,25 +512,52 @@ mod xbox_button_map_tests {
     fn arrow_keys_are_reserved_only_when_right_stick_is_enabled() {
         let map = parse_button_map("90=dpad_up").unwrap();
         assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, false).is_ok());
-        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, true).is_err());
+        assert!(validate_button_map(&map, gamepad::DEFAULT_ANALOG_MAP, true, gamepad::DEFAULT_RIGHT_STICK_MAP).is_err());
     }
 
     #[test]
     fn left_and_right_stick_mappings_must_not_overlap() {
         let overlap = [gamepad::INDEX_UP, gamepad::INDEX_A, gamepad::INDEX_S, gamepad::INDEX_D];
-        assert!(validate_button_map(&[None; XboxControl::COUNT], overlap, true).is_err());
+        assert!(validate_button_map(&[None; XboxControl::COUNT], overlap, true, gamepad::DEFAULT_RIGHT_STICK_MAP).is_err());
+    }
+
+    #[test]
+    fn custom_right_stick_mapping_is_accepted_and_validated() {
+        let custom = parse_right_analog_map("35,36,37,38").unwrap();
+        assert_eq!(custom, [35, 36, 37, 38]);
+        assert!(parse_right_analog_map("35,36,36,38").is_err());
+        assert!(parse_right_analog_map("35,36,37").is_err());
+        assert!(validate_button_map(&[None; XboxControl::COUNT], gamepad::DEFAULT_ANALOG_MAP, true, custom).is_ok());
+    }
+
+    #[test]
+    fn custom_right_stick_mapping_cannot_overlap_left_or_xbox_bindings() {
+        let overlap_left = [35, gamepad::INDEX_A, 37, 38];
+        assert!(validate_button_map(&[None; XboxControl::COUNT], gamepad::DEFAULT_ANALOG_MAP, true, overlap_left).is_err());
+
+        let mut buttons = [None; XboxControl::COUNT];
+        buttons[XboxControl::A as usize] = Some(35);
+        assert!(validate_button_map(&buttons, gamepad::DEFAULT_ANALOG_MAP, true, [35, 36, 37, 38]).is_err());
     }
 }
 
 fn parse_analog_map(value: &str) -> Result<[u8; 4]> {
+    parse_directional_map(value, "--analog-map")
+}
+
+fn parse_right_analog_map(value: &str) -> Result<[u8; 4]> {
+    parse_directional_map(value, "--right-analog-map")
+}
+
+fn parse_directional_map(value: &str, flag: &str) -> Result<[u8; 4]> {
     let parsed = value
         .split(',')
-        .map(|part| part.trim().parse::<u8>().with_context(|| format!("invalid key index in --analog-map: '{part}'")))
+        .map(|part| part.trim().parse::<u8>().with_context(|| format!("invalid key index in {flag}: '{part}'")))
         .collect::<Result<Vec<_>>>()?;
     if parsed.len() != 4 {
-        bail!("--analog-map requires exactly four comma-separated firmware indices: forward,left,back,right");
+        bail!("{flag} requires exactly four comma-separated firmware indices: forward,left,back,right");
     }
-    let map: [u8; 4] = parsed.try_into().map_err(|_| anyhow::anyhow!("--analog-map requires exactly four indices"))?;
+    let map: [u8; 4] = parsed.try_into().map_err(|_| anyhow::anyhow!("{flag} requires exactly four indices"))?;
     for (position, index) in map.iter().enumerate() {
         let mapping = keymap::by_index(*index)
             .with_context(|| format!("firmware key index {index} is not present in the known Type68 key map"))?;
@@ -535,7 +567,7 @@ fn parse_analog_map(value: &str) -> Result<[u8; 4]> {
             bail!("{} cannot be assigned as an analog direction; choose a regular key", mapping.name);
         }
         if map[..position].contains(index) {
-            bail!("--analog-map contains duplicate key index {index} ({})", mapping.name);
+            bail!("{flag} contains duplicate key index {index} ({})", mapping.name);
         }
     }
     Ok(map)
@@ -550,6 +582,11 @@ impl GamepadOptions {
                 "--analog-map" => {
                     let value = args.get(index + 1).context("--analog-map requires forward,left,back,right key indices")?;
                     options.analog_map = parse_analog_map(value)?;
+                    index += 1;
+                }
+                "--right-analog-map" => {
+                    let value = args.get(index + 1).context("--right-analog-map requires forward,left,back,right key indices")?;
+                    options.right_analog_map = parse_right_analog_map(value)?;
                     index += 1;
                 }
                 "--raw" => options.raw = true,
@@ -632,7 +669,12 @@ impl GamepadOptions {
                 bail!("--full-mm must be greater than --deadzone-mm");
             }
         }
-        validate_button_map(&options.button_map, options.analog_map, options.right_stick_enabled)?;
+        validate_button_map(
+            &options.button_map,
+            options.analog_map,
+            options.right_stick_enabled,
+            options.right_analog_map,
+        )?;
         Ok(options)
     }
 }
