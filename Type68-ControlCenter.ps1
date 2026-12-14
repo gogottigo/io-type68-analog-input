@@ -136,8 +136,8 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
                   <CheckBox x:Name="TraceCheck" Content="Подробный журнал осей и триггеров" IsChecked="False"/>
                 </StackPanel>
                 <StackPanel Grid.Row="4" Grid.ColumnSpan="3" Margin="0,10,0,0">
-                  <CheckBox x:Name="RightStickCheck" Content="Включить правый аналоговый стик (стрелки ← ↓ ↑ →)" IsChecked="True" FontWeight="SemiBold"/>
-                  <TextBlock Text="Стрелки будут управлять правой осью XInput и подавляться как обычные клавиши, если включена блокировка аналоговых клавиш. Параметры мёртвой зоны и полного хода общие для обоих стиков." Foreground="#94A3B8" TextWrapping="Wrap" Margin="6,3,6,0"/>
+                  <CheckBox x:Name="RightStickCheck" Content="Включить правый аналоговый стик" IsChecked="True" FontWeight="SemiBold"/>
+                  <TextBlock Text="Четыре клавиши правого стика настраиваются отдельно на вкладке «Привязки». При включённой блокировке выбранные клавиши не передаются игре как обычный клавиатурный ввод. Параметры мёртвой зоны и полного хода общие для обоих стиков." Foreground="#94A3B8" TextWrapping="Wrap" Margin="6,3,6,0"/>
                 </StackPanel>
               </Grid>
             </Border>
@@ -589,11 +589,6 @@ $Window.Add_PreviewKeyDown({
     return
   }
   $index = [int]$KeyEventToIndex[$keyName]
-  if ([bool](Find-Control 'RightStickCheck').IsChecked -and @(88, 89, 90, 91) -contains $index) {
-    (Find-Control 'FooterText').Text = 'Стрелки зарезервированы под правый аналоговый стик. Сначала отключи его, если хочешь назначить стрелку левому.'
-    $e.Handled = $true
-    return
-  }
   $otherBoxes = if ($leftAnalogControlNames -contains $script:CaptureTarget) { @($leftAnalogControlNames) } else { @($rightAnalogControlNames) }
   if ([bool](Find-Control 'RightStickCheck').IsChecked) { $otherBoxes = @($analogControlNames) }
   $otherBoxes = $otherBoxes | Where-Object { $_ -ne $script:CaptureTarget }
