@@ -67,7 +67,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
     <Border DockPanel.Dock="Bottom" Background="#101A2D" BorderBrush="#263751" BorderThickness="0,1,0,0" Padding="18,9">
       <DockPanel>
         <TextBlock x:Name="FooterText" Text="Готово · Настройки хранятся локально" Foreground="#94A3B8" FontSize="11"/>
-        <TextBlock DockPanel.Dock="Right" Text="v0.6.1 · Правый стик по стрелкам" Foreground="#64748B" FontSize="11"/>
+        <TextBlock DockPanel.Dock="Right" Text="v0.6.2 · исправления правого стика" Foreground="#64748B" FontSize="11"/>
       </DockPanel>
     </Border>
     <TabControl x:Name="MainTabs" Margin="18,14,18,14" Background="#0B1020" BorderThickness="0">
