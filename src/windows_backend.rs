@@ -40,7 +40,7 @@ pub fn run_gamepad(device: &HidDevice, options: GamepadOptions) -> Result<()> {
         .context("ViGEmBus created the controller but it did not become ready")?;
 
     // Configure the per-key keyboard -> Xbox button map before installing the global hook.
-    configure_analog_key_mapping(options.analog_map, options.right_stick_enabled);
+    configure_analog_key_mapping(options.analog_map, options.right_analog_map, options.right_stick_enabled);
     configure_trigger_key_mapping([
         options.button_map[XboxControl::LeftTrigger as usize],
         options.button_map[XboxControl::RightTrigger as usize],
@@ -155,10 +155,11 @@ fn stream_axes(
     let mut buffer = [0u8; 65];
     let mut left_axes = DirectionalAxes::with_mapping(options.analog_map);
     left_axes.set_external_key_state_tracking(options.block_analog_keys);
-    let mut right_axes = DirectionalAxes::with_mapping(gamepad::DEFAULT_RIGHT_STICK_MAP);
-    // Right-stick travel is accepted directly from Hall telemetry. The keyboard
-    // hook only suppresses ordinary arrow-key input; it must not gate RX/RY.
-    right_axes.set_external_key_state_tracking(false);
+    let mut right_axes = DirectionalAxes::with_mapping(options.right_analog_map);
+    // Match the left stick: when analog-key blocking is enabled, physical
+    // KeyDown/KeyUp events own direction lifetime and prevent stale HID frames
+    // from reactivating a key after it has been released.
+    right_axes.set_external_key_state_tracking(options.block_analog_keys);
     let mut last_left_axes = (0, 0);
     let mut last_right_axes = (0, 0);
     let mut button_states = [false; XboxControl::COUNT];
@@ -204,16 +205,22 @@ fn stream_axes(
                 telemetry_count += 1;
                 let left_slot = analog_key_slot(frame.key_index, options.analog_map);
                 let right_slot = if options.right_stick_enabled {
-                    analog_key_slot(frame.key_index, gamepad::DEFAULT_RIGHT_STICK_MAP).map(|slot| slot + 4)
+                    analog_key_slot(frame.key_index, options.right_analog_map).map(|slot| slot + 4)
                 } else { None };
                 let frame_key_states = if options.block_analog_keys { analog_key_states() } else { [true; 8] };
-                // The left stick retains the existing Windows key-state guard.
-                // The right stick is driven by sensor telemetry itself, so a
-                // hook/scan-code mismatch cannot silently discard arrow travel.
-                let accept_left_frame = left_slot
-                    .map(|slot| !options.block_analog_keys || frame_key_states[slot])
-                    .unwrap_or(false);
-                let accept_right_frame = right_slot.is_some();
+                // Both sticks use the same physical key-state guard. This is
+                // essential on key-up: late/non-zero Hall samples must not
+                // reactivate a direction after the physical key was released.
+                let accept_left_frame = gamepad::directional_frame_allowed(
+                    left_slot,
+                    options.block_analog_keys,
+                    frame_key_states,
+                );
+                let accept_right_frame = gamepad::directional_frame_allowed(
+                    right_slot,
+                    options.block_analog_keys,
+                    frame_key_states,
+                );
 
                 if accept_left_frame {
                     if let Some((x, y)) = left_axes.update_with_socd(frame, options.deadzone_raw, options.full_stroke_raw, options.socd_mode) {
@@ -273,6 +280,24 @@ fn stream_axes(
                     if options.trace_axes { println!("LEFT AXIS key-up -> X={} Y={} (XInput Y={})", x, y, -y); }
                 }
             }
+            if options.right_stick_enabled {
+                // The hook tracks all eight configured physical keys in one
+                // array. Rebase right-stick slots 4..7 to DirectionalAxes 0..3.
+                let right_key_states: [bool; 8] = std::array::from_fn(|slot| {
+                    if slot < 4 { key_states[slot + 4] } else { false }
+                });
+                if let Some((x, y)) = right_axes.clear_released_keys_with_socd(
+                    right_key_states,
+                    options.deadzone_raw,
+                    options.socd_mode,
+                ) {
+                    if last_right_axes != (x, y) {
+                        update_gamepad(pad, last_left_axes, (x, y), &button_states, &trigger_values)?;
+                        last_right_axes = (x, y);
+                        if options.trace_axes { println!("RIGHT AXIS key-up -> RX={} RY={} (XInput RY={})", x, y, -y); }
+                    }
+                }
+            }
             last_key_states = key_states;
         } else {
             if let Some((x, y)) = left_axes.expire_stale_with_socd(now, options.deadzone_raw, options.socd_mode) {
@@ -287,7 +312,7 @@ fn stream_axes(
         // Right-stick state is watchdog-managed independently of the left-key
         // hook. Release telemetry normally centers the axis immediately; the
         // timeout is a fallback if the firmware does not send a zero sample.
-        if options.right_stick_enabled {
+        if options.right_stick_enabled && !options.block_analog_keys {
             if let Some((x, y)) = right_axes.expire_stale_with_socd(now, options.deadzone_raw, options.socd_mode) {
                 if options.trace_axes && last_right_axes != (x, y) { println!("RIGHT AXIS stale-timeout -> RX={} RY={} (XInput RY={})", x, y, -y); }
                 if last_right_axes != (x, y) {
@@ -467,8 +492,8 @@ static ANALOG_KEY_INDICES: [AtomicU8; 8] = [
     AtomicU8::new(u8::MAX),
 ];
 
-fn configure_analog_key_mapping(mapping: [u8; 4], right_stick_enabled: bool) {
-    let right_mapping = if right_stick_enabled { gamepad::DEFAULT_RIGHT_STICK_MAP } else { [u8::MAX; 4] };
+fn configure_analog_key_mapping(mapping: [u8; 4], right_mapping: [u8; 4], right_stick_enabled: bool) {
+    let right_mapping = if right_stick_enabled { right_mapping } else { [u8::MAX; 4] };
     for (slot, index) in mapping.into_iter().chain(right_mapping).enumerate() {
         ANALOG_KEY_INDICES[slot].store(index, Ordering::SeqCst);
     }
