@@ -96,7 +96,7 @@ fn print_help() {
     #[cfg(target_os = "linux")]
     println!("  gamepad [options]    Convert four configured keys into a virtual analog left stick");
     #[cfg(target_os = "windows")]
-    println!("  gamepad [options]    Convert four configured keys into a virtual Xbox 360 (XInput) left stick");
+    println!("  gamepad [options]    Convert configured keys into virtual Xbox 360 (XInput) analog sticks");
     println!("    --press-mm N       Digital-key press threshold in mm (default: 0.50)");
     println!("    --release-mm N     Digital-key release threshold in mm (default: 0.30)");
     println!("    --deadzone-mm N    Analog stick deadzone in mm (default: 0.15)");
