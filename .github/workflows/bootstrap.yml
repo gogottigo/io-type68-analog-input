@@ -65,8 +65,11 @@ jobs:
           Remove-Item -Recurse -Force $PayloadDir
           $oldPayload = Join-Path $env:GITHUB_WORKSPACE 'source-bundle'
           if (Test-Path $oldPayload) { Remove-Item -Recurse -Force $oldPayload }
-          $bootstrapWorkflow = Join-Path $env:GITHUB_WORKSPACE '.github/workflows/bootstrap.yml'
-          if (Test-Path $bootstrapWorkflow) { Remove-Item -Force $bootstrapWorkflow }
+          # Keep this bootstrap workflow in the repository. The Actions token
+          # is intentionally limited to contents:write and cannot push workflow changes.
+          # The source release workflow is installed separately after bootstrap.
+          $sourceReleaseWorkflow = Join-Path $env:GITHUB_WORKSPACE '.github/workflows/windows-release.yml'
+          if (Test-Path $sourceReleaseWorkflow) { Remove-Item -Force $sourceReleaseWorkflow }
 
           cargo generate-lockfile
           if ($LASTEXITCODE -ne 0) { throw "cargo generate-lockfile failed: $LASTEXITCODE" }
