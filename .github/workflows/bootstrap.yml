@@ -68,6 +68,22 @@ jobs:
           $sourceRoot = Get-ChildItem -LiteralPath $extractRoot -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'Cargo.toml') } | Select-Object -First 1
           if ($null -eq $sourceRoot) { throw 'Cargo.toml was not found in the source delta archive.' }
           Get-ChildItem -LiteralPath $sourceRoot.FullName -Force | Copy-Item -Destination $env:GITHUB_WORKSPACE -Recurse -Force
+
+          # Windows PowerShell 5.1 interprets UTF-8 scripts without a BOM
+          # using the active ANSI code page. Keep Cyrillic and arrow labels intact.
+          $guiScript = Join-Path $env:GITHUB_WORKSPACE 'Type68-ControlCenter.ps1'
+          if (Test-Path $guiScript) {
+            $scriptBytes = [IO.File]::ReadAllBytes($guiScript)
+            $hasUtf8Bom = $scriptBytes.Length -ge 3 -and $scriptBytes[0] -eq 0xEF -and $scriptBytes[1] -eq 0xBB -and $scriptBytes[2] -eq 0xBF
+            if (-not $hasUtf8Bom) {
+              $bytesWithBom = New-Object byte[] ($scriptBytes.Length + 3)
+              $bytesWithBom[0] = 0xEF
+              $bytesWithBom[1] = 0xBB
+              $bytesWithBom[2] = 0xBF
+              [Array]::Copy($scriptBytes, 0, $bytesWithBom, 3, $scriptBytes.Length)
+              [IO.File]::WriteAllBytes($guiScript, $bytesWithBom)
+            }
+          }
           Remove-Item -Recurse -Force $PayloadDir
 
           # Preserve the archive's lockfile. Generate one only for an older
