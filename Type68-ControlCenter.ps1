@@ -1,4 +1,4 @@
-# Type68 Control Center v0.5 - Windows PowerShell 5.1 / WPF
+﻿# Type68 Control Center v0.5 - Windows PowerShell 5.1 / WPF
 # Place this script in the project root, next to build-windows.ps1.
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
