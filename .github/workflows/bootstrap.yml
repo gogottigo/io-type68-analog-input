@@ -40,6 +40,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+
+          # Keep the release branch fast-forwardable to main after a previous
+          # validation attempt has already imported the source tree.
+          git fetch origin main
+          if ($LASTEXITCODE -ne 0) { throw 'git fetch origin main failed.' }
+          git rebase origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'git rebase onto origin/main failed.' }
+
           $PayloadDir = Join-Path $env:GITHUB_WORKSPACE 'source-payload'
           if (-not (Test-Path $PayloadDir)) {
             if (Test-Path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml')) {
