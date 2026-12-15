@@ -62,6 +62,7 @@ jobs:
 
           $extractRoot = Join-Path $env:RUNNER_TEMP 'type68-source'
           if (Test-Path $extractRoot) { Remove-Item -Recurse -Force $extractRoot }
+          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
           tar -xzf $archivePath -C $extractRoot
           if ($LASTEXITCODE -ne 0) { throw "Source delta archive extraction failed: $LASTEXITCODE" }
           $sourceRoot = Get-ChildItem -LiteralPath $extractRoot -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'Cargo.toml') } | Select-Object -First 1
@@ -94,7 +95,7 @@ jobs:
         shell: pwsh
         run: |
           $toml = Get-Content -Raw Cargo.toml
-          $match = [regex]::Match($toml, '(?m)^versions*=s*"([^"]+)"')
+          $match = [regex]::Match($toml, '(?m)^version\s*=\s*"([^"]+)"')
           if (-not $match.Success) { throw 'Could not read package version from Cargo.toml.' }
           $version = $match.Groups[1].Value
           "version=$version" >> $env:GITHUB_OUTPUT
