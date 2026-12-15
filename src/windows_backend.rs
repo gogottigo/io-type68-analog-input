@@ -12,10 +12,11 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
     mpsc, Arc, OnceLock,
 };
-use std::io::{Read, Write};
+use std::fs::{self, File};
+use std::io::{BufWriter, Read, Write};
 use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vigem_client::{Client, TargetId, Xbox360Wired, XGamepad};
 
 use crate::gamepad::{self, DirectionalAxes};
@@ -24,6 +25,188 @@ use crate::telemetry;
 use crate::{send_command, wait_for_start_ack, GamepadOptions, XboxControl};
 
 const AXIS_MAX: i32 = 32_767;
+
+
+/// CSV diagnostics emitted whenever `--trace-axes` is enabled. The log records
+/// every telemetry sample for configured stick keys, including samples that do
+/// not change the final XInput coordinates.
+struct AxisDiagnostics {
+    writer: BufWriter<File>,
+    started: Instant,
+    rows_since_flush: usize,
+}
+
+impl AxisDiagnostics {
+    fn create() -> Result<Self> {
+        let logs_dir = std::env::current_dir()
+            .context("could not determine the driver working directory")?
+            .join("logs");
+        fs::create_dir_all(&logs_dir)
+            .with_context(|| format!("could not create diagnostics directory {}", logs_dir.display()))?;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("system clock is before UNIX epoch")?
+            .as_millis();
+        let path = logs_dir.join(format!("axis-diagnostics-{stamp}.csv"));
+        let file = File::create(&path)
+            .with_context(|| format!("could not create axis diagnostics file {}", path.display()))?;
+        let mut writer = BufWriter::new(file);
+        writeln!(
+            writer,
+            "timestamp_us,frame_seq,event,stick,key_index,key_label,physical_down,global_interval_us,key_interval_us,status,stroke_raw,stroke_mm,current_value,min_value,max_value,max_stroke_raw,rest_offset_raw,adjusted_stroke_raw,stored_stroke_raw,stored_full_stroke_raw,release_pending,sample_applied,axis_x,axis_y_internal,xinput_y,axis_changed"
+        )?;
+        writer.flush()?;
+
+        println!("Axis diagnostic CSV: {}", path.display());
+        Ok(Self {
+            writer,
+            started: Instant::now(),
+            rows_since_flush: 0,
+        })
+    }
+
+    fn timestamp_us(&self, now: Instant) -> u128 {
+        now.saturating_duration_since(self.started).as_micros()
+    }
+
+    fn write_fields(&mut self, fields: &[String]) -> Result<()> {
+        writeln!(self.writer, "{}", fields.join(","))?;
+        self.rows_since_flush += 1;
+        if self.rows_since_flush >= 256 {
+            self.writer.flush()?;
+            self.rows_since_flush = 0;
+        }
+        Ok(())
+    }
+
+    fn log_key_transition(
+        &mut self,
+        now: Instant,
+        stick: &str,
+        key_index: u8,
+        key_label: &str,
+        is_down: bool,
+        axes: (i32, i32),
+    ) -> Result<()> {
+        let mut fields = vec![
+            self.timestamp_us(now).to_string(),
+            String::new(),
+            if is_down { "KEY_DOWN_OBSERVED" } else { "KEY_UP_OBSERVED" }.to_string(),
+            stick.to_string(),
+            key_index.to_string(),
+            key_label.to_string(),
+            if is_down { "1" } else { "0" }.to_string(),
+        ];
+        fields.extend((0..15).map(|_| String::new()));
+        fields.push(axes.0.to_string());
+        fields.push(axes.1.to_string());
+        fields.push((-axes.1).to_string());
+        fields.push(String::new());
+        self.write_fields(&fields)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn log_sensor_frame(
+        &mut self,
+        now: Instant,
+        frame_seq: u64,
+        event: &str,
+        event_stick: &str,
+        key_index: u8,
+        key_label: &str,
+        physical_down: Option<bool>,
+        global_interval_us: u128,
+        key_interval_us: u128,
+        frame: crate::telemetry::TelemetryFrame,
+        rest_offset_raw: u16,
+        adjusted_stroke_raw: u16,
+        stored_stroke_raw: u16,
+        stored_full_stroke_raw: u16,
+        release_pending: bool,
+        axes: (i32, i32),
+        axis_changed: bool,
+        sample_applied: bool,
+    ) -> Result<()> {
+        let fields = vec![
+            self.timestamp_us(now).to_string(),
+            frame_seq.to_string(),
+            event.to_string(),
+            event_stick.to_string(),
+            key_index.to_string(),
+            key_label.to_string(),
+            physical_down.map(|down| if down { "1" } else { "0" }).unwrap_or("").to_string(),
+            global_interval_us.to_string(),
+            key_interval_us.to_string(),
+            frame.status.to_string(),
+            frame.stroke_raw.to_string(),
+            format!("{:.2}", frame.stroke_mm()),
+            frame.current_value.to_string(),
+            frame.min_value.to_string(),
+            frame.max_value.to_string(),
+            frame.max_stroke_raw.to_string(),
+            rest_offset_raw.to_string(),
+            adjusted_stroke_raw.to_string(),
+            stored_stroke_raw.to_string(),
+            stored_full_stroke_raw.to_string(),
+            if release_pending { "1" } else { "0" }.to_string(),
+            if sample_applied { "1" } else { "0" }.to_string(),
+            axes.0.to_string(),
+            axes.1.to_string(),
+            (-axes.1).to_string(),
+            if axis_changed { "1" } else { "0" }.to_string(),
+        ];
+        self.write_fields(&fields)
+    }
+
+    fn log_unmapped_frame(
+        &mut self,
+        now: Instant,
+        frame_seq: u64,
+        event: &str,
+        key_index: u8,
+        key_label: &str,
+        global_interval_us: u128,
+        key_interval_us: u128,
+        frame: crate::telemetry::TelemetryFrame,
+        axes: (i32, i32),
+    ) -> Result<()> {
+        let fields = vec![
+            self.timestamp_us(now).to_string(),
+            frame_seq.to_string(),
+            event.to_string(),
+            "OTHER".to_string(),
+            key_index.to_string(),
+            key_label.to_string(),
+            String::new(), // No physical key-state slot is tracked for this key.
+            global_interval_us.to_string(),
+            key_interval_us.to_string(),
+            frame.status.to_string(),
+            frame.stroke_raw.to_string(),
+            format!("{:.2}", frame.stroke_mm()),
+            frame.current_value.to_string(),
+            frame.min_value.to_string(),
+            frame.max_value.to_string(),
+            frame.max_stroke_raw.to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            axes.0.to_string(),
+            axes.1.to_string(),
+            (-axes.1).to_string(),
+            "0".to_string(),
+        ];
+        self.write_fields(&fields)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.writer.flush().context("could not flush axis diagnostics CSV")
+    }
+}
+
 
 // Xbox360Wired is generic over the owner/borrower of the ViGEm Client.
 // This backend constructs it with an owned Client, so make that concrete type explicit.
@@ -86,13 +269,14 @@ pub fn run_gamepad(device: &HidDevice, options: GamepadOptions) -> Result<()> {
         }
     }
     println!(
-        "Analog deadzone={:.2} mm, full travel={}; SOCD={:?}; analog key blocking={}",
+        "Analog deadzone={:.2} mm, full travel={}; SOCD={:?}; curve={:?}; analog key blocking={}",
         options.deadzone_raw as f32 / 100.0,
         options
             .full_stroke_raw
             .map(|raw| format!("{:.2} mm (manual)", raw as f32 / 100.0))
             .unwrap_or_else(|| "sensor maxStroke (automatic)".to_string()),
         options.socd_mode,
+        options.response_curve,
         if options.block_analog_keys { "enabled" } else { "disabled" },
     );
     println!("Press Ctrl+C to stop; the virtual controller will be unplugged and the keyboard hook removed.");
@@ -154,11 +338,12 @@ fn stream_axes(
 ) -> Result<()> {
     let mut buffer = [0u8; 65];
     let mut left_axes = DirectionalAxes::with_mapping(options.analog_map);
+    left_axes.set_response_curve(options.response_curve);
     left_axes.set_external_key_state_tracking(options.block_analog_keys);
     let mut right_axes = DirectionalAxes::with_mapping(options.right_analog_map);
-    // Match the left stick: when analog-key blocking is enabled, physical
-    // KeyDown/KeyUp events own direction lifetime and prevent stale HID frames
-    // from reactivating a key after it has been released.
+    right_axes.set_response_curve(options.response_curve);
+    // Both sticks use per-key release-tail handling when the hook is active;
+    // the global idle watchdog must not erase a held, stationary direction.
     right_axes.set_external_key_state_tracking(options.block_analog_keys);
     let mut last_left_axes = (0, 0);
     let mut last_right_axes = (0, 0);
@@ -168,6 +353,17 @@ fn stream_axes(
     let mut trigger_waiting_for_zero = [false; 2];
     let mut telemetry_count = 0u64;
     let mut other_count = 0u64;
+    let mut suspicious_zero_samples = 0u64;
+    let mut unmapped_key_frames = 0u64;
+    let mut diagnostics = if options.trace_axes {
+        Some(AxisDiagnostics::create()?)
+    } else {
+        None
+    };
+    let stream_started = Instant::now();
+    let mut last_telemetry_at: Option<Instant> = None;
+    let mut last_frame_at_by_key: [Option<Instant>; 256] = [None; 256];
+    let mut frame_seq = 0u64;
 
     println!("Listening for Hall telemetry. Use the configured movement keys to control the Xbox left stick.");
     if options.right_stick_enabled {
@@ -176,13 +372,51 @@ fn stream_axes(
         println!("Right stick disabled; arrow keys remain native.");
     }
     if options.block_analog_keys {
-        println!("Physical key up/down events are tracked; selected analog keys are suppressed and key-up immediately centers their sensor.");
-        println!("For the full analog range, set movement-key actuation as low as practical in IO Hub (ideally near 0.15 mm).");
+        println!("Selected analog keys are suppressed; Hall travel drives the axes before digital KeyDown and follows the release tail after KeyUp.");
+        println!("Keep mapped keys fully released after startup until their SENSOR baseline lines appear in the detailed axis log.");
     }
 
     while running.load(Ordering::SeqCst) {
-        let report = crate::hid::read_report(device, &mut buffer, 5)?;
+        // Wait briefly for the first frame, then drain the already-queued HID
+        // reports in a bounded non-blocking burst (Aether HE's LiveReader pattern).
+        let reports = crate::hid::read_report_batch(device, &mut buffer, 5, 128)?;
         let now = Instant::now();
+        // Observe hook transitions before applying this iteration's HID sample,
+        // so a KeyUp can arm the release guard before a queued report arrives.
+        let frame_key_states = if options.block_analog_keys { analog_key_states() } else { [true; 8] };
+        if options.block_analog_keys {
+            for slot in 0..8 {
+                if last_key_states[slot] != frame_key_states[slot] {
+                    let is_down = frame_key_states[slot];
+                    let (stick, key_index, axes) = if slot < 4 {
+                        ("LEFT", options.analog_map[slot], last_left_axes)
+                    } else {
+                        ("RIGHT", options.right_analog_map[slot - 4], last_right_axes)
+                    };
+                    if options.trace_axes {
+                        println!(
+                            "KEY {} {}",
+                            analog_key_name(slot),
+                            if is_down { "down; sensor re-armed" } else { "up; following sensor release" }
+                        );
+                    }
+                    if let Some(log) = diagnostics.as_mut() {
+                        log.log_key_transition(now, stick, key_index, analog_key_name(slot), is_down, axes)?;
+                    }
+                }
+            }
+            left_axes.observe_key_state_transitions(last_key_states, frame_key_states, now);
+            if options.right_stick_enabled {
+                let previous_right_states: [bool; 8] = std::array::from_fn(|slot| {
+                    if slot < 4 { last_key_states[slot + 4] } else { false }
+                });
+                let current_right_states: [bool; 8] = std::array::from_fn(|slot| {
+                    if slot < 4 { frame_key_states[slot + 4] } else { false }
+                });
+                right_axes.observe_key_state_transitions(previous_right_states, current_right_states, now);
+            }
+            last_key_states = frame_key_states;
+        }
 
         for (trigger_slot, is_down) in trigger_events.try_iter() {
             if trigger_slot >= 2 { continue; }
@@ -200,30 +434,119 @@ fn stream_axes(
             }
         }
 
-        if let Some(report) = report {
+        if reports.len() > 1 && options.trace_axes {
+            println!("HID queue burst: drained {} reports", reports.len());
+        }
+        for report in reports {
+            let frame_now = Instant::now();
+            // The low-level keyboard hook runs on another thread. Refresh its
+            // latest state for each drained frame rather than freezing one
+            // snapshot across the whole HID batch.
+            let frame_key_states = if options.block_analog_keys { analog_key_states() } else { [true; 8] };
             if let Some(frame) = telemetry::decode(&report) {
                 telemetry_count += 1;
+                frame_seq += 1;
+                let global_interval_us = last_telemetry_at
+                    .map(|previous| frame_now.saturating_duration_since(previous).as_micros())
+                    .unwrap_or(0);
+                last_telemetry_at = Some(frame_now);
+                let key_interval_us = last_frame_at_by_key[frame.key_index as usize]
+                    .map(|previous| frame_now.saturating_duration_since(previous).as_micros())
+                    .unwrap_or(0);
+                last_frame_at_by_key[frame.key_index as usize] = Some(frame_now);
                 let left_slot = analog_key_slot(frame.key_index, options.analog_map);
                 let right_slot = if options.right_stick_enabled {
                     analog_key_slot(frame.key_index, options.right_analog_map).map(|slot| slot + 4)
                 } else { None };
-                let frame_key_states = if options.block_analog_keys { analog_key_states() } else { [true; 8] };
-                // Both sticks use the same physical key-state guard. This is
-                // essential on key-up: late/non-zero Hall samples must not
-                // reactivate a direction after the physical key was released.
-                let accept_left_frame = gamepad::directional_frame_allowed(
-                    left_slot,
-                    options.block_analog_keys,
-                    frame_key_states,
-                );
-                let accept_right_frame = gamepad::directional_frame_allowed(
-                    right_slot,
-                    options.block_analog_keys,
-                    frame_key_states,
-                );
+                let is_unmapped_key = left_slot.is_none() && right_slot.is_none();
+                if is_unmapped_key {
+                    unmapped_key_frames += 1;
+                }
 
-                if accept_left_frame {
-                    if let Some((x, y)) = left_axes.update_with_socd(frame, options.deadzone_raw, options.full_stroke_raw, options.socd_mode) {
+                // Ignore only a narrow, data-backed class of zeroed partial frames.
+                // A zero travel sample is valid at rest when the raw ADC value is
+                // near maxValue; it is suspicious when maxStroke and stroke are
+                // both zero while the calibrated sensor is still far from rest.
+                if frame.is_suspicious_zero_sample() {
+                    suspicious_zero_samples += 1;
+                    if options.trace_axes {
+                        println!(
+                            "IGNORED incomplete zero sample key_index={} current={} min={} max={} stroke={} max_stroke={}",
+                            frame.key_index, frame.current_value, frame.min_value,
+                            frame.max_value, frame.stroke_raw, frame.max_stroke_raw
+                        );
+                    }
+                    if let Some(log) = diagnostics.as_mut() {
+                        if let Some(slot) = left_slot {
+                            let (stored, stored_full, release_pending) = left_axes
+                                .sensor_state_raw_for_key(frame.key_index)
+                                .unwrap_or((0, 0, false));
+                            let rest = left_axes.rest_offset_raw_for_key(frame.key_index).unwrap_or(0);
+                            log.log_sensor_frame(
+                                frame_now, frame_seq, "INVALID_ZERO_SAMPLE_IGNORED", "LEFT",
+                                frame.key_index, analog_key_name(slot), Some(frame_key_states[slot]),
+                                global_interval_us, key_interval_us, frame, rest,
+                                frame.stroke_raw.saturating_sub(rest), stored, stored_full,
+                                release_pending, last_left_axes, false, false,
+                            )?;
+                        }
+                        if let Some(slot) = right_slot {
+                            let (stored, stored_full, release_pending) = right_axes
+                                .sensor_state_raw_for_key(frame.key_index)
+                                .unwrap_or((0, 0, false));
+                            let rest = right_axes.rest_offset_raw_for_key(frame.key_index).unwrap_or(0);
+                            log.log_sensor_frame(
+                                frame_now, frame_seq, "INVALID_ZERO_SAMPLE_IGNORED", "RIGHT",
+                                frame.key_index, analog_key_name(slot),
+                                Some(frame_key_states[slot]), global_interval_us, key_interval_us, frame,
+                                rest, frame.stroke_raw.saturating_sub(rest), stored, stored_full,
+                                release_pending, last_right_axes, false, false,
+                            )?;
+                        }
+                        if left_slot.is_none() && right_slot.is_none() {
+                            let label = crate::keymap::by_index(frame.key_index)
+                                .map(|key| key.name)
+                                .unwrap_or("UNKNOWN");
+                            log.log_unmapped_frame(
+                                frame_now, frame_seq, "INVALID_ZERO_SAMPLE_IGNORED",
+                                frame.key_index, label, global_interval_us, key_interval_us,
+                                frame, last_left_axes,
+                            )?;
+                        }
+                    }
+                } else {
+                    // Hall travel drives the analog axis from the first detectable
+                    // movement, even before Windows emits digital KeyDown. The hook
+                    // still suppresses the native key and supplies release edges.
+                    if let Some(slot) = left_slot {
+                    let physical_key_down = frame_key_states[slot];
+                    let previous_baseline = left_axes.rest_offset_raw_for_key(frame.key_index);
+                    if let Some((x, y)) = left_axes.update_sensor_at_with_socd(
+                        frame,
+                        options.deadzone_raw,
+                        options.full_stroke_raw,
+                        frame_now,
+                        physical_key_down,
+                        options.socd_mode,
+                    ) {
+                        let current_baseline = left_axes.rest_offset_raw_for_key(frame.key_index);
+                        if options.trace_axes && previous_baseline != current_baseline {
+                            let baseline = current_baseline.unwrap_or(0);
+                            println!("LEFT SENSOR baseline input_index={} rest={} raw ({:.2} mm)", frame.key_index, baseline, baseline as f32 / 100.0);
+                        }
+                        if let Some(log) = diagnostics.as_mut() {
+                            let (stored, stored_full, release_pending) = left_axes
+                                .sensor_state_raw_for_key(frame.key_index)
+                                .unwrap_or((0, 0, false));
+                            let rest = current_baseline.unwrap_or(0);
+                            log.log_sensor_frame(
+                                frame_now, frame_seq, "HID_FRAME", "LEFT", frame.key_index, analog_key_name(slot),
+                                Some(physical_key_down), global_interval_us, key_interval_us, frame,
+                                rest, frame.stroke_raw.saturating_sub(rest), stored, stored_full,
+                                release_pending, (x, y), last_left_axes != (x, y),
+                                frame.stroke_raw.saturating_sub(rest) == stored,
+                            )?;
+                        }
                         if options.trace_axes && last_left_axes != (x, y) {
                             println!("LEFT AXIS input_index={} stroke={:.2} mm -> X={} Y={} (XInput Y={})", frame.key_index, frame.stroke_mm(), x, y, -y);
                         }
@@ -233,8 +556,35 @@ fn stream_axes(
                         }
                     }
                 }
-                if accept_right_frame {
-                    if let Some((x, y)) = right_axes.update_with_socd(frame, options.deadzone_raw, options.full_stroke_raw, options.socd_mode) {
+                if let Some(slot) = right_slot {
+                    let physical_key_down = frame_key_states[slot];
+                    let previous_baseline = right_axes.rest_offset_raw_for_key(frame.key_index);
+                    if let Some((x, y)) = right_axes.update_sensor_at_with_socd(
+                        frame,
+                        options.deadzone_raw,
+                        options.full_stroke_raw,
+                        frame_now,
+                        physical_key_down,
+                        options.socd_mode,
+                    ) {
+                        let current_baseline = right_axes.rest_offset_raw_for_key(frame.key_index);
+                        if options.trace_axes && previous_baseline != current_baseline {
+                            let baseline = current_baseline.unwrap_or(0);
+                            println!("RIGHT SENSOR baseline input_index={} rest={} raw ({:.2} mm)", frame.key_index, baseline, baseline as f32 / 100.0);
+                        }
+                        if let Some(log) = diagnostics.as_mut() {
+                            let (stored, stored_full, release_pending) = right_axes
+                                .sensor_state_raw_for_key(frame.key_index)
+                                .unwrap_or((0, 0, false));
+                            let rest = current_baseline.unwrap_or(0);
+                            log.log_sensor_frame(
+                                frame_now, frame_seq, "HID_FRAME", "RIGHT", frame.key_index, analog_key_name(slot + 4),
+                                Some(physical_key_down), global_interval_us, key_interval_us, frame,
+                                rest, frame.stroke_raw.saturating_sub(rest), stored, stored_full,
+                                release_pending, (x, y), last_right_axes != (x, y),
+                                frame.stroke_raw.saturating_sub(rest) == stored,
+                            )?;
+                        }
                         if options.trace_axes && last_right_axes != (x, y) {
                             println!("RIGHT AXIS input_index={} stroke={:.2} mm -> RX={} RY={} (XInput RY={})", frame.key_index, frame.stroke_mm(), x, y, -y);
                         }
@@ -259,6 +609,19 @@ fn stream_axes(
                             if options.trace_axes { println!("TRIGGER {label} index={} stroke={:.2} mm raw={} max={} -> {value}/255 (LT={}/255 RT={}/255)", frame.key_index, frame.stroke_mm(), frame.stroke_raw, frame.max_stroke_raw, trigger_values[0], trigger_values[1]); }
                         }
                     }
+                    }
+                    if is_unmapped_key {
+                        if let Some(log) = diagnostics.as_mut() {
+                            let label = crate::keymap::by_index(frame.key_index)
+                                .map(|key| key.name)
+                                .unwrap_or("UNKNOWN");
+                            log.log_unmapped_frame(
+                                frame_now, frame_seq, "UNMAPPED_HID_FRAME",
+                                frame.key_index, label, global_interval_us, key_interval_us,
+                                frame, last_left_axes,
+                            )?;
+                        }
+                    }
                 }
             } else {
                 other_count += 1;
@@ -267,38 +630,28 @@ fn stream_axes(
         }
 
         if options.block_analog_keys {
-            let key_states = analog_key_states();
-            for slot in 0..8 {
-                if last_key_states[slot] != key_states[slot] && options.trace_axes {
-                    println!("KEY {} {}", analog_key_name(slot), if key_states[slot] { "down" } else { "up" });
-                }
-            }
-            if let Some((x, y)) = left_axes.clear_released_keys_with_socd(key_states, options.deadzone_raw, options.socd_mode) {
+            // KeyUp does not snap to zero: the axis follows the sensor toward
+            // rest, with a brief stale-rise guard and a silence timeout safeguard.
+            if let Some((x, y)) = left_axes.expire_release_tails_with_socd(
+                now, options.deadzone_raw, options.socd_mode,
+            ) {
                 if last_left_axes != (x, y) {
                     update_gamepad(pad, (x, y), last_right_axes, &button_states, &trigger_values)?;
                     last_left_axes = (x, y);
-                    if options.trace_axes { println!("LEFT AXIS key-up -> X={} Y={} (XInput Y={})", x, y, -y); }
+                    if options.trace_axes { println!("LEFT AXIS release-tail timeout -> X={} Y={} (XInput Y={})", x, y, -y); }
                 }
             }
             if options.right_stick_enabled {
-                // The hook tracks all eight configured physical keys in one
-                // array. Rebase right-stick slots 4..7 to DirectionalAxes 0..3.
-                let right_key_states: [bool; 8] = std::array::from_fn(|slot| {
-                    if slot < 4 { key_states[slot + 4] } else { false }
-                });
-                if let Some((x, y)) = right_axes.clear_released_keys_with_socd(
-                    right_key_states,
-                    options.deadzone_raw,
-                    options.socd_mode,
+                if let Some((x, y)) = right_axes.expire_release_tails_with_socd(
+                    now, options.deadzone_raw, options.socd_mode,
                 ) {
                     if last_right_axes != (x, y) {
                         update_gamepad(pad, last_left_axes, (x, y), &button_states, &trigger_values)?;
                         last_right_axes = (x, y);
-                        if options.trace_axes { println!("RIGHT AXIS key-up -> RX={} RY={} (XInput RY={})", x, y, -y); }
+                        if options.trace_axes { println!("RIGHT AXIS release-tail timeout -> RX={} RY={} (XInput RY={})", x, y, -y); }
                     }
                 }
             }
-            last_key_states = key_states;
         } else {
             if let Some((x, y)) = left_axes.expire_stale_with_socd(now, options.deadzone_raw, options.socd_mode) {
                 if options.trace_axes && last_left_axes != (x, y) { println!("LEFT AXIS stale-timeout -> X={} Y={} (XInput Y={})", x, y, -y); }
@@ -309,9 +662,8 @@ fn stream_axes(
             }
         }
 
-        // Right-stick state is watchdog-managed independently of the left-key
-        // hook. Release telemetry normally centers the axis immediately; the
-        // timeout is a fallback if the firmware does not send a zero sample.
+        // When analog-key blocking is disabled, both sticks use the generic
+        // telemetry-idle watchdog rather than hook-driven release-tail tracking.
         if options.right_stick_enabled && !options.block_analog_keys {
             if let Some((x, y)) = right_axes.expire_stale_with_socd(now, options.deadzone_raw, options.socd_mode) {
                 if options.trace_axes && last_right_axes != (x, y) { println!("RIGHT AXIS stale-timeout -> RX={} RY={} (XInput RY={})", x, y, -y); }
@@ -332,7 +684,13 @@ fn stream_axes(
         }
     }
 
-    println!("Stopped. Received {telemetry_count} telemetry frames and {other_count} other reports.");
+    if let Some(log) = diagnostics.as_mut() {
+        log.flush()?;
+    }
+    let elapsed = stream_started.elapsed().as_secs_f64();
+    println!(
+        "Stopped. Received {telemetry_count} telemetry frames ({unmapped_key_frames} outside the stick maps), ignored {suspicious_zero_samples} inconsistent zero samples, and saw {other_count} other reports in {elapsed:.2}s."
+    );
     Ok(())
 }
 

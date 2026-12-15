@@ -27,7 +27,7 @@
 
 ## Скачать и запустить (Windows)
 
-Последняя сборка: **[v0.6.2 — GitHub Releases](https://github.com/gogottigo/io-type68-analog-input/releases/tag/v0.6.2)**.
+Последняя сборка: **[v0.6.9 — GitHub Releases](https://github.com/gogottigo/io-type68-analog-input/releases/tag/v0.6.9)**.
 
 1. Установи [ViGEmBus 1.22.0](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0).
 2. Скачай ZIP из раздела Assets и полностью распакуй его в обычную папку.
@@ -148,9 +148,9 @@ The probe prints each raw `0x68` response and a tentative 8-byte-per-sensor deco
 
 The Windows backend is present in `src/windows_backend.rs`. It reads the same Type 68 vendor-HID telemetry and the same Rust `DirectionalAxes` processor as Linux, then publishes a virtual wired Xbox 360 controller through ViGEmBus. This gives games an XInput device. It maps both analog sticks and can optionally translate selected physical keyboard keys into Xbox 360 controls through a system-wide low-level keyboard hook; unassigned keys remain native.
 
-Both sticks use configurable full-travel calibration (use `--full-mm 3.58` for the measured Type 68 travel), the 0.15 mm default deadzone, selectable opposing-direction policy (`--socd subtract|neutral|last`), and radial circular clamp. The default left-stick mapping follows `X = D − A`, `Y = S − W`; the right stick uses the arrows by default and accepts a separate `--right-analog-map FORWARD,LEFT,BACK,RIGHT` mapping. XInput's vertical axes are inverted at the Windows backend boundary. Unlike Linux, the Windows backend combines analog travel from the `0x66` telemetry stream with physical key-down/key-up state from the Windows low-level keyboard hook. A key-up immediately clears only that key's stored travel on either stick; delayed non-zero Hall frames are ignored until the next key-down. The telemetry idle watchdog is disabled while hook tracking is active, so a held but stationary key is not lost just because it stops generating travel frames. The main HID read timeout is 5 ms to make hook transitions visible promptly.
+Both sticks use configurable full-travel calibration (use `--full-mm 3.58` for the measured Type 68 travel), the 0.15 mm default deadzone, selectable opposing-direction policy (`--socd subtract|neutral|last`), and radial circular clamp. The default left-stick mapping follows `X = D − A`, `Y = S − W`; the right stick uses the arrows by default and accepts a separate `--right-analog-map FORWARD,LEFT,BACK,RIGHT` mapping. XInput's vertical axes are inverted at the Windows backend boundary. In the Windows backend, Hall telemetry now drives the analog axes independently of digital KeyDown, so analog movement can begin before the IO Hub actuation threshold. The low-level keyboard hook still suppresses the selected native keys and reports KeyDown/KeyUp transitions. On KeyUp, the axis follows the Hall sensor toward rest instead of snapping to zero. Rising samples are ignored for the first 8 ms as a guard against queued reports; after that, new analog movement (including partial re-press below digital KeyDown) is accepted. A 100 ms per-sensor silence timeout clears a released sensor only if that sensor stops reporting before returning to rest; steady sub-threshold holds remain active while reports continue. A per-key resting offset is captured only from a telemetry sample observed while that key is up; samples received while the key is already down are ignored until a baseline is available. If the first sample arrives during pre-actuation travel, subsequent lower samples while the key remains up can refine the zero point downward. The offset is subtracted from the sensor sample and accounted for in the calibrated full-travel span. The main HID read timeout remains 5 ms. Detailed axis diagnostics are opt-in and disabled by default in the Control Center, CLI defaults, and bundled profiles. Only when `--trace-axes` is explicitly enabled (also exposed by the Control Center detailed axis log), the Windows backend writes `logs/axis-diagnostics-<timestamp>.csv` with every sample from configured stick keys, per-key HID intervals, observed keyboard-hook transitions, sensor offsets, and calculated XInput coordinates.
 
-**Analog actuation note:** when Windows hook tracking is enabled (the default), a key's analog travel is accepted only while Windows reports that physical key as down. Set the selected analog-key actuation point in IO Hub as low as practical (ideally close to the 0.15 mm analog deadzone). If the actuation point is higher, the bottom part of analog travel will not move the virtual stick.
+**Analog calibration note:** keep the configured movement keys fully released when starting the controller, until each key produces a `SENSOR baseline` line in the detailed axis log; samples received while a key is already down cannot establish its resting offset. This lets the backend capture each sensor's resting offset and reduces stick drift. The IO Hub digital actuation point no longer gates analog-axis movement; the configured deadzone and full-travel value determine the effective analog range.
 
 **Prerequisites (Windows x64):**
 
@@ -227,6 +227,21 @@ sudo apt install --no-install-recommends build-essential pkg-config libudev-dev 
 
 Close IO Hub/browser tabs before opening the vendor HID interface so another process does not own it.
 
+## Telemetry analyzer (v0.6.3)
+
+The diagnostic CLI can measure the arrival timing of decoded `55 FB` telemetry reports without running the virtual gamepad:
+
+```bash
+type68-driver.exe analyze --duration 60 --csv telemetry.csv
+```
+
+- `--duration SEC` sets the collection time (1–3600 seconds; default 30).
+- `--csv PATH` writes each decoded frame, its monotonic timestamp, inter-report interval, key index, status, and sensor values.
+- The summary reports average report rate, interval min/median/mean/p95/p99/max, interval standard deviation, and long intervals above 1.5× the median.
+- `Ctrl+C` ends collection early. The driver sends the telemetry OFF command when the measurement exits.
+
+The reported rate is the observed rate of decoded telemetry frames, not the HID read timeout or necessarily the keyboard's USB polling rate. A long interval is a timing gap and does not by itself prove a lost USB packet. Compare runs using the same key/action and conditions.
+
 ## Protocol notes
 
 - Vendor HID report size: 64 bytes.
@@ -254,7 +269,7 @@ A Windows PowerShell 5.1 + WPF front-end is included. It uses the existing Rust 
 
 1. Build with `.\build-windows.ps1` or use **Собрать драйвер** in the GUI.
 2. Launch `Type68-ControlCenter.cmd`.
-3. In **Аналог**, tune full travel, deadzone, SOCD, selected-key blocking, and diagnostics.
+3. In **Аналог**, tune full travel, deadzone, SOCD, response curve, selected-key blocking, and diagnostics.
 4. In **Привязки**, map each of the 17 Xbox 360 controls to a physical Type68 key using the corresponding dropdown.
 5. Save the mapping in a profile, then start the driver from **Обзор**.
 
@@ -277,7 +292,7 @@ The GUI's Stop button sends `STOP` to a TCP listener bound only to `127.0.0.1` (
 CLI example:
 
 ```powershell
-.\target\release\type68-driver.exe gamepad --full-mm 3.58 --deadzone-mm 0.15 --socd subtract --analog-map 34,49,50,51 --button-map 83=y,66=a --control-port 39068
+.\target\release\type68-driver.exe gamepad --full-mm 3.58 --deadzone-mm 0.15 --socd subtract --curve linear --analog-map 34,49,50,51 --button-map 83=y,66=a --control-port 39068
 ```
 
 The `--button-map` syntax is `TYPE68_KEY_INDEX=XBOX_CONTROL`, separated by commas. Use `none` to disable all Xbox button mappings. Legacy `--space-as-y` and `--space-as-button` flags remain supported for compatibility.
@@ -290,3 +305,26 @@ The Windows backend now queues LT/RT key edges. A physical key-up immediately se
 ## v0.5.4 — release packaging
 
 The Windows GUI now distinguishes process launch from confirmed HID/telemetry readiness. The initial Xbox button map is neutral and matches `profiles/Default.json`; Space → Y remains in the `Skyrim` profile. A Windows x64 GitHub Actions workflow tests, builds, and packages the end-user ZIP for `v*` tags. See `CHANGELOG-v0.5.4-RU.md` and `README-RU-START.md`.
+
+
+### Windows axis sample validation (v0.6.6)
+
+The Windows backend ignores a narrow class of inconsistent zero-travel telemetry samples (`stroke=0`, `maxStroke=0` while the current sensor value is far from its calibrated rest value). Valid rest samples and non-zero travel samples with an omitted `maxStroke` are retained. With detailed axis tracing enabled, ignored samples are written to the axis diagnostics CSV as `INVALID_ZERO_SAMPLE_IGNORED`.
+
+Windows detailed axis diagnostics also logs every decoded telemetry frame outside the configured stick maps as `UNMAPPED_HID_FRAME`. Inconsistent zeroed partial frames are marked `INVALID_ZERO_SAMPLE_IGNORED` and excluded from axis updates.
+
+### Input pipeline improvements (v0.6.8)
+
+- Windows HID input now waits for the first report and then drains a bounded queue of up to 128 already-available reports without blocking between them.
+- Added per-key response curves: `linear` (default), `precision` and `responsive`. The curve is applied to each normalized direction before SOCD resolution and radial limiting.
+- The default remains linear and unsmoothed to preserve latency and the original control feel.
+- The event-driven sensor state is retained between reports; individual keys do not time out merely because their firmware stream is quiet while held.
+
+### Build fix (v0.6.7)
+
+Fixed two Windows diagnostic logger calls to pass physical key state as `Option<bool>`, matching the logger signature.
+
+
+### Diagnostics defaults (v0.6.9)
+
+Verbose axis/trigger tracing is disabled by default. The `TraceAxes` setting is false in the GUI fallback configuration and bundled profiles, and the CLI gamepad default does not enable `--trace-axes`. The high-volume per-frame CSV and trace lines are generated only after explicit opt-in. Short launcher and driver stdout/stderr logs remain available for startup and error troubleshooting.

@@ -20,12 +20,33 @@ pub struct TelemetryFrame {
 }
 
 impl TelemetryFrame {
+    /// A small tolerance for ADC variation while a key is at its resting value.
+    /// On the captured Type 68 stream, valid zero-travel samples keep currentValue
+    /// within a few raw units of maxValue. Some intermittent 55 FB reports instead
+    /// zero stroke/current/maxStroke while the calibrated sensor is still far from
+    /// rest; accepting those reports momentarily snaps a live XInput axis to zero.
+    const ZERO_SAMPLE_REST_TOLERANCE: u16 = 16;
+
     pub fn stroke_mm(self) -> f32 {
         self.stroke_raw as f32 / 100.0
     }
 
     pub fn max_stroke_mm(self) -> f32 {
         self.max_stroke_raw as f32 / 100.0
+    }
+
+    /// Identify a transient, internally inconsistent zero sample.
+    ///
+    /// Do not reject all frames with maxStroke=0: the telemetry stream also
+    /// contains valid non-zero stroke samples with that field omitted. The guard
+    /// is deliberately narrow: it applies only when both travel fields are zero
+    /// and the raw current ADC value is far from its calibrated resting maxValue
+    /// (or the calibration fields themselves are empty).
+    pub fn is_suspicious_zero_sample(self) -> bool {
+        self.stroke_raw == 0
+            && self.max_stroke_raw == 0
+            && (self.max_value == 0
+                || self.current_value.abs_diff(self.max_value) > Self::ZERO_SAMPLE_REST_TOLERANCE)
     }
 }
 
@@ -85,5 +106,31 @@ mod tests {
     fn ignores_short_or_unrelated_reports() {
         assert!(decode(&[0x55, 0xFB, 1, 2]).is_none());
         assert!(decode(&[0x55, 0x66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn identifies_transient_zero_sample_without_rejecting_valid_samples() {
+        let make = |current_value, max_value, stroke_raw, max_stroke_raw| TelemetryFrame {
+            key_index: 34,
+            status: 1,
+            max_value,
+            min_value: 1640,
+            current_value,
+            stroke_raw,
+            max_stroke_raw,
+        };
+
+        // These patterns were present in the multi-direction diagnostic capture:
+        // the frame zeros the travel even though the calibrated sensor is still
+        // far from its resting ADC value.
+        assert!(make(0, 2392, 0, 0).is_suspicious_zero_sample());
+        assert!(make(2007, 2392, 0, 0).is_suspicious_zero_sample());
+        assert!(make(0, 0, 0, 0).is_suspicious_zero_sample());
+
+        // Small resting variation is valid, and a non-zero stroke remains valid
+        // even when the firmware omits maxStroke in that particular frame.
+        assert!(!make(2387, 2392, 0, 0).is_suspicious_zero_sample());
+        assert!(!make(2002, 2392, 248, 0).is_suspicious_zero_sample());
+        assert!(!make(2392, 2392, 0, 34).is_suspicious_zero_sample());
     }
 }

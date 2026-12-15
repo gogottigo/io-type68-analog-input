@@ -24,6 +24,10 @@ const FALLBACK_FULL_STROKE_RAW: u16 = 400; // 4.00 mm when firmware omits maxStr
 /// Clear all held directions only after the complete directional event stream
 /// has gone quiet. A different key's reports keep already-held keys alive.
 pub const DIRECTIONAL_STREAM_IDLE_TIMEOUT: Duration = Duration::from_millis(1_000);
+/// After KeyUp, briefly reject rising samples that may still be queued from the press.
+pub const KEY_RELEASE_RISE_GUARD: Duration = Duration::from_millis(8);
+/// Fallback when a released sensor stops sending reports before returning to rest.
+pub const KEY_RELEASE_TAIL_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SocdMode {
@@ -38,6 +42,42 @@ pub enum SocdMode {
 impl Default for SocdMode {
     fn default() -> Self {
         Self::Subtract
+    }
+}
+
+/// Shape of the normalized per-key travel response before opposing directions
+/// are combined. Linear is the compatibility default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseCurve {
+    Linear,
+    Precision,
+    Responsive,
+}
+
+impl Default for ResponseCurve {
+    fn default() -> Self {
+        Self::Linear
+    }
+}
+
+impl ResponseCurve {
+    fn apply(self, value: i32) -> i32 {
+        if value <= 0 {
+            return 0;
+        }
+        if value >= AXIS_MAX {
+            return AXIS_MAX;
+        }
+
+        let normalized = value as f64 / AXIS_MAX as f64;
+        let shaped = match self {
+            Self::Linear => normalized,
+            // More fine control around the centre; full travel remains 100%.
+            Self::Precision => normalized.powf(1.5),
+            // More output from the first part of travel; full travel remains 100%.
+            Self::Responsive => normalized.sqrt(),
+        };
+        (shaped * AXIS_MAX as f64).round().clamp(0.0, AXIS_MAX as f64) as i32
     }
 }
 
@@ -58,18 +98,6 @@ pub fn is_analog_index_in(index: u8, mapping: [u8; 4]) -> bool {
 }
 
 
-/// A telemetry sample is accepted only for a configured direction. When the
-/// Windows hook owns key lifetime, the corresponding physical key must still
-/// be down; this rejects delayed Hall samples after KeyUp.
-pub fn directional_frame_allowed(
-    slot: Option<usize>,
-    block_analog_keys: bool,
-    key_states: [bool; 8],
-) -> bool {
-    slot.map(|slot| !block_analog_keys || key_states.get(slot).copied().unwrap_or(false))
-        .unwrap_or(false)
-}
-
 #[derive(Debug, Clone)]
 pub struct DirectionalAxes {
     // Configured firmware key indices in order: Forward, Left, Backward, Right.
@@ -78,12 +106,26 @@ pub struct DirectionalAxes {
     mapping: [u8; 4],
     stroke: [u16; 8],
     max_stroke: [u16; 8],
+    // Per-key resting sensor offset learned from the first report while the
+    // physical key is up. This prevents a non-zero sensor rest value from
+    // producing stick drift when telemetry is consumed before digital KeyDown.
+    rest_offset: [Option<u16>; 8],
+    // After physical KeyUp, briefly reject rising Hall samples that may still
+    // be queued from the press. Once the short guard expires, live analog motion
+    // (including a partial re-press below KeyDown) is followed again.
+    release_pending: [bool; 8],
+    release_started_at: [Option<Instant>; 8],
+    // Last time telemetry for a physically released sensor was observed. The
+    // fallback timeout is based on silence, not elapsed time since KeyUp, so a
+    // key held steadily below its digital actuation point keeps its analog value.
+    release_last_sample_at: [Option<Instant>; 8],
     // Activation sequence is updated only when a key crosses from released
     // to active, not on every telemetry sample while it remains held.
     press_order: [u64; 8],
     next_press_order: u64,
     last_directional_frame: Option<Instant>,
     external_key_state_tracking: bool,
+    response_curve: ResponseCurve,
 }
 
 impl Default for DirectionalAxes {
@@ -92,10 +134,15 @@ impl Default for DirectionalAxes {
             mapping: DEFAULT_ANALOG_MAP,
             stroke: [0; 8],
             max_stroke: [FALLBACK_FULL_STROKE_RAW; 8],
+            rest_offset: [None; 8],
+            release_pending: [false; 8],
+            release_started_at: [None; 8],
+            release_last_sample_at: [None; 8],
             press_order: [0; 8],
             next_press_order: 0,
             last_directional_frame: None,
             external_key_state_tracking: false,
+            response_curve: ResponseCurve::Linear,
         }
     }
 }
@@ -111,29 +158,144 @@ impl DirectionalAxes {
         self.mapping
     }
 
-    /// When a backend has an authoritative physical key-down/up source, let it
-    /// own key lifetime instead of expiring keys based on telemetry inactivity.
+    pub fn set_response_curve(&mut self, curve: ResponseCurve) {
+        self.response_curve = curve;
+    }
+
+    /// Return the captured sensor rest offset for a configured firmware key.
+    pub fn rest_offset_raw_for_key(&self, key_index: u8) -> Option<u16> {
+        self.mapping
+            .iter()
+            .position(|index| *index == key_index)
+            .and_then(|slot| self.rest_offset[slot])
+    }
+
+    /// Return the mapper's current sensor state for diagnostics:
+    /// (effective stroke, configured full stroke, release-tail pending).
+    pub fn sensor_state_raw_for_key(&self, key_index: u8) -> Option<(u16, u16, bool)> {
+        self.mapping
+            .iter()
+            .position(|index| *index == key_index)
+            .map(|slot| (
+                self.stroke[slot],
+                self.max_stroke[slot],
+                self.release_pending[slot],
+            ))
+    }
+
+    /// When a backend has an authoritative physical key transition source,
+    /// keep the global telemetry-idle watchdog disabled. Released directions
+    /// are handled by their separate per-key release-tail timeout.
     pub fn set_external_key_state_tracking(&mut self, enabled: bool) {
         self.external_key_state_tracking = enabled;
     }
 
-    /// Clear every direction whose physical key is currently up. Slots 0..4
-    /// correspond to the configured Forward, Left, Backward, Right key mapping.
-    pub fn clear_released_keys_with_socd(
+    /// Record physical key transitions without truncating the analog release.
+    /// `previous` and `current` use this DirectionalAxes instance's local slot
+    /// order: Forward, Left, Backward, Right in entries 0..4.
+    pub fn observe_key_state_transitions(
         &mut self,
-        key_down: [bool; 8],
+        previous: [bool; 8],
+        current: [bool; 8],
+        now: Instant,
+    ) {
+        for slot in 0..4 {
+            match (previous[slot], current[slot]) {
+                (true, false) => {
+                    if self.stroke[slot] > 0 {
+                        self.release_pending[slot] = true;
+                        self.release_started_at[slot] = Some(now);
+                        self.release_last_sample_at[slot] = Some(now);
+                    }
+                }
+                (false, true) => {
+                    // A fresh physical press re-arms the sensor immediately.
+                    self.release_pending[slot] = false;
+                    self.release_started_at[slot] = None;
+                    self.release_last_sample_at[slot] = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Safety fallback for a release tail that never reaches the sensor deadzone.
+    /// Only pending (physically released) directions are cleared; other held
+    /// directions remain untouched.
+    pub fn expire_release_tails_with_socd(
+        &mut self,
+        now: Instant,
         deadzone_raw: u16,
         socd: SocdMode,
     ) -> Option<(i32, i32)> {
         let mut changed = false;
-        for (slot, is_down) in key_down.into_iter().enumerate() {
-            if !is_down && self.stroke[slot] != 0 {
+        for slot in 0..4 {
+            let expired = self.release_pending[slot]
+                && self.release_last_sample_at[slot]
+                    .map(|last_sample| now.saturating_duration_since(last_sample) >= KEY_RELEASE_TAIL_TIMEOUT)
+                    .unwrap_or(false);
+            if expired {
                 self.stroke[slot] = 0;
                 self.press_order[slot] = 0;
+                self.release_pending[slot] = false;
+                self.release_started_at[slot] = None;
+                self.release_last_sample_at[slot] = None;
                 changed = true;
             }
         }
         changed.then(|| self.current_axes_with_socd(deadzone_raw, socd))
+    }
+
+    /// Update an axis from raw Hall telemetry independently of digital KeyDown.
+    /// The first resting offset is captured only from a report observed while
+    /// the physical key is up. Until then, samples are ignored rather than
+    /// treating a partially pressed key as its own resting position.
+    pub fn update_sensor_at_with_socd(
+        &mut self,
+        frame: TelemetryFrame,
+        deadzone_raw: u16,
+        full_stroke_override: Option<u16>,
+        now: Instant,
+        physical_key_down: bool,
+        socd: SocdMode,
+    ) -> Option<(i32, i32)> {
+        let Some(slot) = self.mapping.iter().position(|index| *index == frame.key_index) else {
+            return None;
+        };
+
+        let mut rest_offset = match self.rest_offset[slot] {
+            Some(offset) => offset,
+            None if !physical_key_down => {
+                self.rest_offset[slot] = Some(frame.stroke_raw);
+                frame.stroke_raw
+            }
+            None => return None,
+        };
+        // If the first sample happened during pre-actuation travel, a later
+        // lower sample while the digital key is up can refine the zero point.
+        // This one-way re-zero follows the sensor back toward its true rest value.
+        if !physical_key_down && frame.stroke_raw < rest_offset {
+            rest_offset = frame.stroke_raw;
+            self.rest_offset[slot] = Some(rest_offset);
+        }
+        let full_stroke = full_stroke_override
+            .or_else(|| (frame.max_stroke_raw > 0).then_some(frame.max_stroke_raw))
+            .unwrap_or(FALLBACK_FULL_STROKE_RAW)
+            .max(1);
+        let adjusted_full = full_stroke.saturating_sub(rest_offset).max(1);
+        let adjusted_frame = TelemetryFrame {
+            stroke_raw: frame.stroke_raw.saturating_sub(rest_offset),
+            max_stroke_raw: adjusted_full,
+            ..frame
+        };
+
+        self.update_at_with_socd(
+            adjusted_frame,
+            deadzone_raw,
+            Some(adjusted_full),
+            now,
+            socd,
+        )
     }
 
     /// Backwards-compatible default: subtract opposing direction magnitudes.
@@ -193,6 +355,26 @@ impl DirectionalAxes {
         // Recover from a completely stalled stream before applying this frame.
         self.clear_stale(now);
 
+        // Keep a per-sensor heartbeat while a release tail is pending. A steady
+        // sub-threshold hold is valid analog input and must not time out merely
+        // because the digital key has already emitted KeyUp.
+        if self.release_pending[slot] {
+            self.release_last_sample_at[slot] = Some(now);
+        }
+
+        // The Windows hook can observe KeyUp before the final lower-travel HID
+        // samples arrive. For a short guard window, reject rising samples that
+        // may still be queued from the press. After that window, live analog
+        // motion is followed again, including a sub-threshold partial re-press.
+        let release_rise_guard_active = self.release_pending[slot]
+            && self.release_started_at[slot]
+                .map(|started| now.saturating_duration_since(started) < KEY_RELEASE_RISE_GUARD)
+                .unwrap_or(false);
+        if release_rise_guard_active && frame.stroke_raw > self.stroke[slot] {
+            self.last_directional_frame = Some(now);
+            return Some(self.current_axes_with_socd(deadzone_raw, socd));
+        }
+
         let old_full = self.max_stroke[slot];
         let was_active = normalize(self.stroke[slot], old_full, deadzone_raw) > 0;
 
@@ -201,6 +383,12 @@ impl DirectionalAxes {
             self.max_stroke[slot] = full;
         } else if frame.max_stroke_raw > 0 {
             self.max_stroke[slot] = frame.max_stroke_raw;
+        }
+
+        if self.release_pending[slot] && self.stroke[slot] <= deadzone_raw {
+            self.release_pending[slot] = false;
+            self.release_started_at[slot] = None;
+            self.release_last_sample_at[slot] = None;
         }
 
         let is_active = normalize(self.stroke[slot], self.max_stroke[slot], deadzone_raw) > 0;
@@ -251,6 +439,9 @@ impl DirectionalAxes {
 
         let changed = self.stroke.iter().any(|value| *value != 0);
         self.stroke = [0; 8];
+        self.release_pending = [false; 8];
+        self.release_started_at = [None; 8];
+        self.release_last_sample_at = [None; 8];
         self.press_order = [0; 8];
         self.last_directional_frame = None;
         changed
@@ -262,7 +453,8 @@ impl DirectionalAxes {
 
     pub fn current_axes_with_socd(&self, deadzone_raw: u16, socd: SocdMode) -> (i32, i32) {
         let values = std::array::from_fn::<_, 4, _>(|i| {
-            normalize(self.stroke[i], self.max_stroke[i], deadzone_raw)
+            self.response_curve
+                .apply(normalize(self.stroke[i], self.max_stroke[i], deadzone_raw))
         });
 
         // Four independent bindings: Forward, Left, Backward, Right.
@@ -371,6 +563,28 @@ mod tests {
             stroke_raw: stroke,
             max_stroke_raw: max,
         }
+    }
+
+    #[test]
+    fn response_curves_preserve_endpoints_and_shape_mid_travel() {
+        let half = AXIS_MAX / 2;
+        assert_eq!(ResponseCurve::Linear.apply(half), half);
+        assert!(ResponseCurve::Precision.apply(half) < half);
+        assert!(ResponseCurve::Responsive.apply(half) > half);
+        for curve in [ResponseCurve::Linear, ResponseCurve::Precision, ResponseCurve::Responsive] {
+            assert_eq!(curve.apply(0), 0);
+            assert_eq!(curve.apply(AXIS_MAX), AXIS_MAX);
+        }
+    }
+
+    #[test]
+    fn precision_curve_keeps_full_travel_and_softens_half_travel() {
+        let mut axes = DirectionalAxes::default();
+        axes.set_response_curve(ResponseCurve::Precision);
+        let (x, y) = axes.update(frame(INDEX_W, 200, 400), 0, None).unwrap();
+        assert_eq!(x, 0);
+        assert!(y > -16_383 && y < 0);
+        assert_eq!(axes.update(frame(INDEX_W, 400, 400), 0, None), Some((0, -AXIS_MAX)));
     }
 
     #[test]
@@ -541,6 +755,34 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_sensor_state_reports_effective_stroke_and_release_state() {
+        let mut axes = DirectionalAxes::default();
+        let start = Instant::now();
+
+        assert_eq!(axes.sensor_state_raw_for_key(INDEX_W), Some((0, 400, false)));
+        axes.update_sensor_at_with_socd(
+            frame(INDEX_W, 28, 358), 15, Some(358), start, false, SocdMode::Subtract,
+        );
+        assert_eq!(axes.rest_offset_raw_for_key(INDEX_W), Some(28));
+        assert_eq!(axes.sensor_state_raw_for_key(INDEX_W), Some((0, 330, false)));
+
+        let mut up = [false; 8];
+        let mut down = [false; 8];
+        down[0] = true;
+        axes.observe_key_state_transitions(up, down, start + Duration::from_millis(1));
+        axes.update_sensor_at_with_socd(
+            frame(INDEX_W, 128, 358), 15, Some(358),
+            start + Duration::from_millis(2), true, SocdMode::Subtract,
+        );
+        assert_eq!(axes.sensor_state_raw_for_key(INDEX_W), Some((100, 330, false)));
+
+        up = down;
+        down = [false; 8];
+        axes.observe_key_state_transitions(up, down, start + Duration::from_millis(3));
+        assert_eq!(axes.sensor_state_raw_for_key(INDEX_W), Some((100, 330, true)));
+    }
+
+    #[test]
     fn released_sensor_rest_offset_is_filtered_by_030mm_deadzone() {
         let mut axes = DirectionalAxes::default();
         // The firmware commonly reports roughly 0.28 mm at rest after release.
@@ -638,23 +880,6 @@ mod tests {
     }
 
     #[test]
-    fn external_key_states_clear_only_released_directions() {
-        let mut axes = DirectionalAxes::default();
-        axes.update(frame(INDEX_W, 358, 358), 30, Some(358));
-        axes.update(frame(INDEX_A, 358, 358), 30, Some(358));
-
-        // W remains physically held, A has a real key-up event.
-        assert_eq!(
-            axes.clear_released_keys_with_socd(
-                [true, false, false, false, false, false, false, false],
-                30,
-                SocdMode::Subtract,
-            ),
-            Some((0, -AXIS_MAX))
-        );
-    }
-
-    #[test]
     fn external_key_state_tracking_disables_telemetry_idle_expiry() {
         let mut axes = DirectionalAxes::default();
         let start = Instant::now();
@@ -671,42 +896,245 @@ mod tests {
     }
 
     #[test]
-    fn right_stick_uses_key_up_to_clear_and_rejects_delayed_samples() {
-        let mut axes = DirectionalAxes::with_mapping(DEFAULT_RIGHT_STICK_MAP);
+    fn sensor_driven_axis_uses_pre_keydown_travel_and_compensates_rest_offset() {
+        let mut axes = DirectionalAxes::default();
         axes.set_external_key_state_tracking(true);
         let start = Instant::now();
-        assert_eq!(
-            axes.update_at(frame(INDEX_UP, 358, 358), 30, Some(358), start),
-            Some((0, -AXIS_MAX))
-        );
 
-        let mut key_states = [false; 8];
-        key_states[4] = true; // right-stick forward slot in the shared hook state
-        assert!(directional_frame_allowed(Some(4), true, key_states));
-
-        key_states[4] = false; // physical KeyUp
-        assert!(!directional_frame_allowed(Some(4), true, key_states));
+        // First idle report captures the sensor's 0.28 mm rest offset.
         assert_eq!(
-            axes.clear_released_keys_with_socd(
-                [key_states[4], key_states[5], key_states[6], key_states[7], false, false, false, false],
-                30,
-                SocdMode::Subtract,
+            axes.update_sensor_at_with_socd(
+                frame(INDEX_W, 28, 358), 15, Some(358), start, false, SocdMode::Subtract
             ),
             Some((0, 0))
         );
-        assert_eq!(axes.current_axes(30), (0, 0));
+        // Travel before digital KeyDown still moves the stick (effective 0.30 mm).
+        let pre_actuation = axes.update_sensor_at_with_socd(
+            frame(INDEX_W, 58, 358), 15, Some(358), start + Duration::from_millis(1),
+            false, SocdMode::Subtract,
+        ).unwrap();
+        assert!(pre_actuation.1 < 0 && pre_actuation.1 > -AXIS_MAX);
+        assert_eq!(axes.rest_offset[0], Some(28));
 
-        // The global watchdog remains disabled when the physical hook owns key-up.
-        assert_eq!(axes.expire_stale(start + Duration::from_secs(30), 30), None);
+        // Full physical travel still reaches the full virtual axis after baseline compensation.
+        assert_eq!(
+            axes.update_sensor_at_with_socd(
+                frame(INDEX_W, 358, 358), 15, Some(358), start + Duration::from_millis(2),
+                true, SocdMode::Subtract,
+            ),
+            Some((0, -AXIS_MAX))
+        );
     }
 
     #[test]
-    fn frame_guard_rejects_unknown_or_released_slots_but_allows_unblocked_telemetry() {
-        assert!(!directional_frame_allowed(None, false, [true; 8]));
-        assert!(!directional_frame_allowed(Some(8), true, [true; 8]));
-        assert!(!directional_frame_allowed(Some(7), true, [true, true, true, true, true, true, true, false]));
-        assert!(directional_frame_allowed(Some(7), true, [true; 8]));
-        assert!(directional_frame_allowed(Some(7), false, [false; 8]));
+    fn does_not_learn_a_pressed_sensor_as_its_resting_position() {
+        let mut axes = DirectionalAxes::default();
+        let start = Instant::now();
+
+        // If a key is already down before its first sensor sample, do not
+        // misidentify that partial press as its zero position.
+        assert_eq!(
+            axes.update_sensor_at_with_socd(
+                frame(INDEX_W, 120, 358), 15, Some(358), start, true, SocdMode::Subtract
+            ),
+            None
+        );
+        assert_eq!(axes.rest_offset_raw_for_key(INDEX_W), None);
+
+        // The first sample observed after release establishes the baseline.
+        assert_eq!(
+            axes.update_sensor_at_with_socd(
+                frame(INDEX_W, 28, 358), 15, Some(358), start + Duration::from_millis(1), false, SocdMode::Subtract
+            ),
+            Some((0, 0))
+        );
+        assert_eq!(axes.rest_offset_raw_for_key(INDEX_W), Some(28));
+    }
+
+    #[test]
+    fn sensor_rest_offset_rebases_downward_when_key_returns_lower() {
+        let mut axes = DirectionalAxes::default();
+        let start = Instant::now();
+
+        // The first sample is observed before digital KeyDown, but the key is
+        // already partially moved. A later lower sample refines the zero point.
+        axes.update_sensor_at_with_socd(
+            frame(INDEX_W, 55, 358), 15, Some(358), start, false, SocdMode::Subtract,
+        );
+        assert_eq!(axes.rest_offset_raw_for_key(INDEX_W), Some(55));
+        axes.update_sensor_at_with_socd(
+            frame(INDEX_W, 28, 358), 15, Some(358), start + Duration::from_millis(1), false, SocdMode::Subtract,
+        );
+        assert_eq!(axes.rest_offset_raw_for_key(INDEX_W), Some(28));
+
+        let moved = axes.update_sensor_at_with_socd(
+            frame(INDEX_W, 128, 358), 15, Some(358), start + Duration::from_millis(2), false, SocdMode::Subtract,
+        ).unwrap();
+        assert!(moved.1 < 0 && moved.1 > -AXIS_MAX);
+    }
+
+    #[test]
+    fn same_sensor_position_maps_identically_before_and_after_digital_keydown() {
+        let mut axes = DirectionalAxes::default();
+        let start = Instant::now();
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 28, 358), 15, Some(358), start, false, SocdMode::Subtract);
+
+        let before_keydown = axes.update_sensor_at_with_socd(
+            frame(INDEX_W, 128, 358), 15, Some(358), start + Duration::from_millis(1),
+            false, SocdMode::Subtract,
+        );
+        let after_keydown = axes.update_sensor_at_with_socd(
+            frame(INDEX_W, 128, 358), 15, Some(358), start + Duration::from_millis(2),
+            true, SocdMode::Subtract,
+        );
+        assert_eq!(before_keydown, after_keydown);
+    }
+
+    #[test]
+    fn key_up_preserves_decreasing_sensor_tail_and_rejects_rising_stale_frames() {
+        let mut axes = DirectionalAxes::default();
+        axes.set_external_key_state_tracking(true);
+        let start = Instant::now();
+
+        // Capture rest, actuate the key, then observe its travel near the 0.50 mm
+        // digital release point before the physical KeyUp edge is processed.
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 0, 358), 15, Some(358), start, false, SocdMode::Subtract);
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 100, 358), 15, Some(358), start + Duration::from_millis(1), true, SocdMode::Subtract);
+        let mut down = [false; 8];
+        let mut up = [false; 8];
+        down[0] = true;
+        axes.observe_key_state_transitions(up, down, start + Duration::from_millis(2));
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 50, 358), 15, Some(358), start + Duration::from_millis(3), true, SocdMode::Subtract);
+
+        let before_release = axes.current_axes(15);
+        axes.observe_key_state_transitions(down, up, start + Duration::from_millis(4));
+
+        // A queued, slightly higher sample cannot re-activate the released axis
+        // during the short post-KeyUp guard.
+        assert_eq!(
+            axes.update_sensor_at_with_socd(frame(INDEX_W, 60, 358), 15, Some(358), start + Duration::from_millis(5), false, SocdMode::Subtract),
+            Some(before_release)
+        );
+        // Lower samples are accepted and smoothly reduce the axis.
+        let falling = axes.update_sensor_at_with_socd(frame(INDEX_W, 30, 358), 15, Some(358), start + Duration::from_millis(6), false, SocdMode::Subtract).unwrap();
+        assert!(falling.1.abs() < before_release.1.abs());
+        let released = axes.update_sensor_at_with_socd(frame(INDEX_W, 10, 358), 15, Some(358), start + Duration::from_millis(7), false, SocdMode::Subtract).unwrap();
+        assert_eq!(released, (0, 0));
+        assert!(!axes.release_pending[0]);
+    }
+
+    #[test]
+    fn partial_repress_is_followed_after_the_short_stale_sample_guard() {
+        let mut axes = DirectionalAxes::default();
+        axes.set_external_key_state_tracking(true);
+        let start = Instant::now();
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 0, 358), 15, Some(358), start, false, SocdMode::Subtract);
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 100, 358), 15, Some(358), start + Duration::from_millis(1), true, SocdMode::Subtract);
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 50, 358), 15, Some(358), start + Duration::from_millis(2), true, SocdMode::Subtract);
+
+        let mut down = [false; 8];
+        let up = [false; 8];
+        down[0] = true;
+        axes.observe_key_state_transitions(down, up, start + Duration::from_millis(3));
+        let after_key_up = axes.current_axes(15);
+        let falling = axes.update_sensor_at_with_socd(
+            frame(INDEX_W, 30, 358), 15, Some(358), start + Duration::from_millis(4),
+            false, SocdMode::Subtract,
+        ).unwrap();
+
+        // A prompt rise inside the guard is treated as a potentially queued frame.
+        assert_eq!(
+            axes.update_sensor_at_with_socd(
+                frame(INDEX_W, 40, 358), 15, Some(358), start + Duration::from_millis(5),
+                false, SocdMode::Subtract,
+            ),
+            Some(falling)
+        );
+        // A real partial re-press remains below the 0.50 mm digital threshold,
+        // but is followed once the short stale-report guard has elapsed.
+        let partial_repress = axes.update_sensor_at_with_socd(
+            frame(INDEX_W, 45, 358), 15, Some(358), start + Duration::from_millis(12),
+            false, SocdMode::Subtract,
+        ).unwrap();
+        assert!(partial_repress.1.abs() > falling.1.abs());
+        assert!(falling.1.abs() < after_key_up.1.abs());
+        assert!(axes.release_pending[0]);
+    }
+
+    #[test]
+    fn sub_threshold_hold_survives_while_sensor_reports_continue_after_key_up() {
+        let mut axes = DirectionalAxes::default();
+        axes.set_external_key_state_tracking(true);
+        let start = Instant::now();
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 0, 358), 15, Some(358), start, false, SocdMode::Subtract);
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 100, 358), 15, Some(358), start + Duration::from_millis(1), true, SocdMode::Subtract);
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 50, 358), 15, Some(358), start + Duration::from_millis(2), true, SocdMode::Subtract);
+
+        let mut down = [false; 8];
+        let up = [false; 8];
+        down[0] = true;
+        axes.observe_key_state_transitions(down, up, start + Duration::from_millis(3));
+        // 0.40 mm: below the assumed 0.50 mm digital actuation point but above
+        // the 0.15 mm analog deadzone.
+        let held = axes.update_sensor_at_with_socd(frame(INDEX_W, 40, 358), 15, Some(358), start + Duration::from_millis(4), false, SocdMode::Subtract).unwrap();
+        assert!(held.1 < 0);
+
+        // Repeated reports at a stable sub-threshold position refresh the
+        // per-sensor heartbeat and preserve the analog value after 100 ms.
+        for step in [40, 80, 120] {
+            axes.update_sensor_at_with_socd(
+                frame(INDEX_W, 40, 358), 15, Some(358),
+                start + Duration::from_millis(step), false, SocdMode::Subtract,
+            );
+        }
+        assert_eq!(
+            axes.expire_release_tails_with_socd(start + Duration::from_millis(150), 15, SocdMode::Subtract),
+            None
+        );
+        assert_eq!(axes.current_axes(15), held);
+    }
+
+    #[test]
+    fn release_tail_timeout_clears_only_the_released_direction() {
+        let mut axes = DirectionalAxes::default();
+        axes.set_external_key_state_tracking(true);
+        let start = Instant::now();
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 0, 358), 15, Some(358), start, false, SocdMode::Subtract);
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 100, 358), 15, Some(358), start + Duration::from_millis(1), true, SocdMode::Subtract);
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 50, 358), 15, Some(358), start + Duration::from_millis(2), true, SocdMode::Subtract);
+
+        let mut previous = [false; 8];
+        let current = [false; 8];
+        previous[0] = true;
+        axes.observe_key_state_transitions(previous, current, start + Duration::from_millis(3));
+        // D remains held while W's sensor sends one last release-tail report.
+        axes.update_sensor_at_with_socd(frame(INDEX_D, 0, 358), 15, Some(358), start + Duration::from_millis(4), false, SocdMode::Subtract);
+        axes.update_sensor_at_with_socd(frame(INDEX_D, 358, 358), 15, Some(358), start + Duration::from_millis(5), true, SocdMode::Subtract);
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 40, 358), 15, Some(358), start + Duration::from_millis(6), false, SocdMode::Subtract);
+        assert_eq!(
+            axes.expire_release_tails_with_socd(start + Duration::from_millis(106), 15, SocdMode::Subtract),
+            Some((AXIS_MAX, 0))
+        );
+    }
+
+    #[test]
+    fn new_keydown_rearms_sensor_while_release_tail_is_pending() {
+        let mut axes = DirectionalAxes::default();
+        axes.set_external_key_state_tracking(true);
+        let start = Instant::now();
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 0, 358), 15, Some(358), start, false, SocdMode::Subtract);
+        axes.update_sensor_at_with_socd(frame(INDEX_W, 100, 358), 15, Some(358), start + Duration::from_millis(1), true, SocdMode::Subtract);
+
+        let mut up = [false; 8];
+        let mut down = [false; 8];
+        down[0] = true;
+        axes.observe_key_state_transitions(down, up, start + Duration::from_millis(2));
+        assert!(axes.release_pending[0]);
+        axes.observe_key_state_transitions(up, down, start + Duration::from_millis(3));
+        assert!(!axes.release_pending[0]);
+
+        let value = axes.update_sensor_at_with_socd(frame(INDEX_W, 150, 358), 15, Some(358), start + Duration::from_millis(4), true, SocdMode::Subtract).unwrap();
+        assert!(value.1 < -10_000);
     }
 
     #[test]

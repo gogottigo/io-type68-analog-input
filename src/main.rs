@@ -6,6 +6,7 @@ mod axis_status;
 mod keymap;
 mod protocol;
 mod telemetry;
+mod telemetry_analyzer;
 #[cfg(target_os = "linux")]
 mod uinput;
 #[cfg(target_os = "linux")]
@@ -49,6 +50,12 @@ fn main() -> Result<()> {
             let raw = rest.iter().any(|arg| arg == "--raw");
             run_telemetry(&device, raw)
         }
+        "analyze" => {
+            let options = telemetry_analyzer::parse_options(&rest)?;
+            let api = HidApi::new().context("failed to initialize HIDAPI")?;
+            let device = hid::open_keyboard(&api)?;
+            run_telemetry_analysis(&device, &options)
+        }
         "keyboard" => {
             #[cfg(target_os = "linux")]
             {
@@ -90,6 +97,9 @@ fn print_help() {
     println!("Commands:");
     println!("  list                 List matching HID interfaces");
     println!("  telemetry [--raw]    Enable temporary key-travel telemetry and stream 55 FB frames");
+    println!("  analyze [options]    Measure telemetry timing and export samples to CSV");
+    println!("    --duration SEC     Measurement duration, 1..3600 (default: 30)");
+    println!("    --csv PATH         Save raw telemetry samples and timing to CSV");
     println!("  axis-status          Probe IO Hub v2 polling (0x69/0x68), then send OFF (0x6A)");
     #[cfg(target_os = "linux")]
     println!("  keyboard [options]   Convert Hall travel into Linux key events via /dev/uinput");
@@ -102,8 +112,9 @@ fn print_help() {
     println!("    --deadzone-mm N    Analog stick deadzone in mm (default: 0.15)");
     println!("    --full-mm N        Override full-travel scaling; default uses each sensor's maxStroke");
     println!("    --raw              Print unrelated HID reports as hex");
-    println!("    --trace-axes       Print computed stick changes for diagnostics");
+    println!("    --trace-axes       Print axis changes and save per-key diagnostics CSV to logs/");
     println!("    --socd MODE        Opposing keys: subtract (default), neutral, or last");
+    println!("    --curve MODE       Axis response: linear (default), precision, or responsive");
     println!("    --analog-map KEYS  Four firmware key indices: forward,left,back,right (default: 34,49,50,51 = WASD)");
     #[cfg(target_os = "windows")]
     println!("    --right-stick      Enable a second analog stick (default mapping: arrow keys)");
@@ -223,6 +234,32 @@ fn run_telemetry(device: &HidDevice, raw: bool) -> Result<()> {
     stream_result?;
     stop_result?;
     println!("Telemetry mode stopped.");
+    Ok(())
+}
+
+fn run_telemetry_analysis(device: &HidDevice, options: &telemetry_analyzer::AnalyzerOptions) -> Result<()> {
+    let running = Arc::new(AtomicBool::new(true));
+    let signal_flag = Arc::clone(&running);
+    ctrlc::set_handler(move || {
+        signal_flag.store(false, Ordering::SeqCst);
+    }).context("could not install Ctrl+C handler")?;
+
+    println!("Sending SET_SIMULATION_TEST_ON (0x66)...");
+    send_command(device, SET_SIMULATION_TEST_ON)?;
+    let started = Instant::now();
+    let start_result = wait_for_start_ack(device, false, started);
+    if let Err(error) = start_result {
+        eprintln!("Telemetry start failed: {error:#}");
+        let _ = send_command(device, SET_SIMULATION_TEST_OFF);
+        return Err(error);
+    }
+
+    let analysis_result = telemetry_analyzer::run(device, &running, options);
+    println!("Sending SET_SIMULATION_TEST_OFF (0x67)...");
+    let stop_result = send_command(device, SET_SIMULATION_TEST_OFF);
+    analysis_result?;
+    stop_result?;
+    println!("Telemetry analysis stopped.");
     Ok(())
 }
 
@@ -372,6 +409,7 @@ struct GamepadOptions {
     block_analog_keys: bool,
     control_port: Option<u16>,
     socd_mode: gamepad::SocdMode,
+    response_curve: gamepad::ResponseCurve,
 }
 
 impl Default for GamepadOptions {
@@ -390,6 +428,7 @@ impl Default for GamepadOptions {
             block_analog_keys: true,
             control_port: None,
             socd_mode: gamepad::SocdMode::Subtract,
+            response_curve: gamepad::ResponseCurve::Linear,
         }
     }
 }
@@ -630,6 +669,16 @@ impl GamepadOptions {
                     };
                     index += 1;
                 }
+                "--curve" => {
+                    let value = args.get(index + 1).context("--curve requires linear, precision, or responsive")?;
+                    options.response_curve = match value.as_str() {
+                        "linear" => gamepad::ResponseCurve::Linear,
+                        "precision" => gamepad::ResponseCurve::Precision,
+                        "responsive" => gamepad::ResponseCurve::Responsive,
+                        other => bail!("invalid --curve mode '{other}'; use linear, precision, or responsive"),
+                    };
+                    index += 1;
+                }
                 "--press-mm" | "--release-mm" | "--deadzone-mm" | "--full-mm" => {
                     let flag = args[index].as_str();
                     let value = args
@@ -799,9 +848,11 @@ struct GamepadState {
 
 #[cfg(target_os = "linux")]
 impl GamepadState {
-    fn new(mapping: [u8; 4]) -> Self {
+    fn new(mapping: [u8; 4], response_curve: gamepad::ResponseCurve) -> Self {
+        let mut analog = gamepad::DirectionalAxes::with_mapping(mapping);
+        analog.set_response_curve(response_curve);
         Self {
-            analog: gamepad::DirectionalAxes::with_mapping(mapping),
+            analog,
             keyboard: KeyboardState::new(),
             last_axes: (0, 0),
         }
@@ -915,7 +966,7 @@ fn run_gamepad(device: &HidDevice, options: GamepadOptions) -> Result<()> {
         return Err(error);
     }
 
-    let mut state = GamepadState::new(options.analog_map);
+    let mut state = GamepadState::new(options.analog_map, options.response_curve);
     let stream_result = stream_as_gamepad(
         device,
         &mut virtual_keyboard,
@@ -1037,9 +1088,27 @@ mod analog_map_tests {
     }
 
     #[test]
+    fn response_curve_cli_supports_all_presets_and_defaults_to_linear() {
+        assert_eq!(GamepadOptions::parse(&[]).unwrap().response_curve, gamepad::ResponseCurve::Linear);
+        assert_eq!(GamepadOptions::parse(&["--curve".into(), "precision".into()]).unwrap().response_curve, gamepad::ResponseCurve::Precision);
+        assert_eq!(GamepadOptions::parse(&["--curve".into(), "responsive".into()]).unwrap().response_curve, gamepad::ResponseCurve::Responsive);
+        assert!(GamepadOptions::parse(&["--curve".into(), "wat".into()]).is_err());
+    }
+
+    #[test]
     fn right_stick_is_opt_in_for_the_cli() {
         assert!(!GamepadOptions::parse(&[]).unwrap().right_stick_enabled);
         let options = GamepadOptions::parse(&["--right-stick".to_string()]).unwrap();
         assert!(options.right_stick_enabled);
+    }
+}
+
+#[cfg(test)]
+mod default_diagnostics_tests {
+    use super::GamepadOptions;
+
+    #[test]
+    fn gamepad_diagnostics_are_disabled_by_default() {
+        assert!(!GamepadOptions::default().trace_axes);
     }
 }

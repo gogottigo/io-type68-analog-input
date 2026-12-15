@@ -87,3 +87,34 @@ pub fn read_report(device: &HidDevice, buffer: &mut [u8; 65], timeout_ms: i32) -
 
     Ok(Some(payload.to_vec()))
 }
+
+/// Read one blocking report, then drain any already-queued reports without
+/// waiting. This keeps the Windows gamepad loop from doing unrelated work
+/// between reports that HIDAPI has already received from the device.
+pub fn read_report_batch(
+    device: &HidDevice,
+    buffer: &mut [u8; 65],
+    first_timeout_ms: i32,
+    max_reports: usize,
+) -> Result<Vec<Vec<u8>>> {
+    let mut reports = Vec::with_capacity(max_reports.min(16));
+    if max_reports == 0 {
+        return Ok(reports);
+    }
+
+    if let Some(report) = read_report(device, buffer, first_timeout_ms)? {
+        reports.push(report);
+    } else {
+        return Ok(reports);
+    }
+
+    while reports.len() < max_reports {
+        // HIDAPI documents timeout 0 as a non-blocking read.
+        match read_report(device, buffer, 0)? {
+            Some(report) => reports.push(report),
+            None => break,
+        }
+    }
+
+    Ok(reports)
+}

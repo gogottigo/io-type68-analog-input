@@ -1,4 +1,4 @@
-﻿# Type68 Control Center v0.5 - Windows PowerShell 5.1 / WPF
+# Type68 Control Center v0.5 - Windows PowerShell 5.1 / WPF
 # Place this script in the project root, next to build-windows.ps1.
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -67,7 +67,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
     <Border DockPanel.Dock="Bottom" Background="#101A2D" BorderBrush="#263751" BorderThickness="0,1,0,0" Padding="18,9">
       <DockPanel>
         <TextBlock x:Name="FooterText" Text="Готово · Настройки хранятся локально" Foreground="#94A3B8" FontSize="11"/>
-        <TextBlock DockPanel.Dock="Right" Text="v0.6.2 · исправления правого стика" Foreground="#64748B" FontSize="11"/>
+        <TextBlock DockPanel.Dock="Right" Text="v0.6.9 · диагностика по запросу" Foreground="#64748B" FontSize="11"/>
       </DockPanel>
     </Border>
     <TabControl x:Name="MainTabs" Margin="18,14,18,14" Background="#0B1020" BorderThickness="0">
@@ -118,7 +118,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
-                  <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                  <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Text="Полный ход (мм)" VerticalAlignment="Center" FontWeight="SemiBold"/>
                 <TextBox x:Name="FullMmBox" Grid.Column="1" Text="3.58"/>
@@ -131,17 +131,22 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
                   <ComboBoxItem Content="Вычитать" Tag="subtract"/><ComboBoxItem Content="Нейтраль" Tag="neutral"/><ComboBoxItem Content="Последняя клавиша" Tag="last"/>
                 </ComboBox>
                 <TextBlock Grid.Row="2" Grid.Column="2" Text="Как обрабатываются противоположные направления (W+S / A+D)." Foreground="#94A3B8" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8"/>
-                <StackPanel Grid.Row="3" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="-4,12,0,0">
+                <TextBlock Grid.Row="3" Text="Кривая отклика" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                <ComboBox x:Name="CurveBox" Grid.Row="3" Grid.Column="1" SelectedIndex="0">
+                  <ComboBoxItem Content="Линейная" Tag="linear"/><ComboBoxItem Content="Точная у центра" Tag="precision"/><ComboBoxItem Content="Быстрый отклик" Tag="responsive"/>
+                </ComboBox>
+                <TextBlock Grid.Row="3" Grid.Column="2" Text="Линейная — исходное поведение; точная уменьшает выход около центра; быстрый отклик увеличивает его на малом ходе." Foreground="#94A3B8" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8"/>
+                <StackPanel Grid.Row="4" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="-4,12,0,0">
                   <CheckBox x:Name="BlockKeysCheck" Content="Блокировать выбранные аналоговые клавиши" IsChecked="True"/>
-                  <CheckBox x:Name="TraceCheck" Content="Подробный журнал осей и триггеров" IsChecked="False"/>
+                  <CheckBox x:Name="TraceCheck" Content="Подробный журнал осей и триггеров (по запросу)" IsChecked="False" ToolTip="Выключено по умолчанию. Включай только для поиска проблем с аналоговым вводом."/>
                 </StackPanel>
-                <StackPanel Grid.Row="4" Grid.ColumnSpan="3" Margin="0,10,0,0">
+                <StackPanel Grid.Row="5" Grid.ColumnSpan="3" Margin="0,10,0,0">
                   <CheckBox x:Name="RightStickCheck" Content="Включить правый аналоговый стик" IsChecked="True" FontWeight="SemiBold"/>
                   <TextBlock Text="Четыре клавиши правого стика настраиваются отдельно на вкладке «Привязки». При включённой блокировке выбранные клавиши не передаются игре как обычный клавиатурный ввод. Параметры мёртвой зоны и полного хода общие для обоих стиков." Foreground="#94A3B8" TextWrapping="Wrap" Margin="6,3,6,0"/>
                 </StackPanel>
               </Grid>
             </Border>
-            <TextBlock Text="Совет: установи в IO Hub низкую точку срабатывания (около 0,15 мм, если клавиатура позволяет), чтобы использовать большую часть хода клавиши как аналоговый ввод." Foreground="#94A3B8" TextWrapping="Wrap" Margin="8,8,8,0"/>
+            <TextBlock Text="Аналоговая ось реагирует на магнитный датчик ещё до цифровой точки срабатывания IO Hub. При запуске оставь назначенные клавиши отпущенными; если включишь подробный журнал, дождись строки SENSOR baseline для каждой клавиши. Мёртвая зона и полный ход задают рабочий диапазон оси." Foreground="#94A3B8" TextWrapping="Wrap" Margin="8,8,8,0"/>
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -492,6 +497,7 @@ function Get-Config {
     FullMm = $full.ToString('0.00', [Globalization.CultureInfo]::InvariantCulture)
     DeadzoneMm = $dead.ToString('0.00', [Globalization.CultureInfo]::InvariantCulture)
     Socd = (Get-SelectedTag (Find-Control 'SocdBox'))
+    Curve = (Get-SelectedTag (Find-Control 'CurveBox'))
     BlockAnalogKeys = [bool](Find-Control 'BlockKeysCheck').IsChecked
     TraceAxes = [bool](Find-Control 'TraceCheck').IsChecked
     ButtonMap = [pscustomobject]$buttonMap
@@ -513,6 +519,9 @@ function Apply-Config($Config) {
     (Find-Control 'DeadzoneBox').Text = [string]$Config.DeadzoneMm
     $socd = [string]$Config.Socd
     foreach ($item in (Find-Control 'SocdBox').Items) { if ($item.Tag -eq $socd) { (Find-Control 'SocdBox').SelectedItem = $item } }
+    $curve = 'linear'
+    if ($null -ne $Config.PSObject.Properties['Curve'] -and -not [string]::IsNullOrWhiteSpace([string]$Config.Curve)) { $curve = [string]$Config.Curve }
+    foreach ($item in (Find-Control 'CurveBox').Items) { if ($item.Tag -eq $curve) { (Find-Control 'CurveBox').SelectedItem = $item } }
     (Find-Control 'BlockKeysCheck').IsChecked = [bool]$Config.BlockAnalogKeys
     (Find-Control 'TraceCheck').IsChecked = [bool]$Config.TraceAxes
     $rightStickEnabled = $false
@@ -676,7 +685,7 @@ function Start-Driver {
     if ($keyIndex -ge 0) { $buttonPairs += "$keyIndex=$($control.Id)" }
   }
   $buttonMapArg = if ($buttonPairs.Count -gt 0) { $buttonPairs -join ',' } else { 'none' }
-  $driverArgs = @('gamepad', '--full-mm', $cfg.FullMm, '--deadzone-mm', $cfg.DeadzoneMm, '--socd', $cfg.Socd, '--analog-map', $analogMap, '--right-analog-map', $rightAnalogMap, '--button-map', $buttonMapArg, '--control-port', [string]$ControlPort)
+  $driverArgs = @('gamepad', '--full-mm', $cfg.FullMm, '--deadzone-mm', $cfg.DeadzoneMm, '--socd', $cfg.Socd, '--curve', $cfg.Curve, '--analog-map', $analogMap, '--right-analog-map', $rightAnalogMap, '--button-map', $buttonMapArg, '--control-port', [string]$ControlPort)
   if (-not $cfg.BlockAnalogKeys) { $driverArgs += '--no-block-keys' }
   if ($cfg.RightStickEnabled) { $driverArgs += '--right-stick' }
   if ($cfg.TraceAxes) { $driverArgs += '--trace-axes' }
@@ -728,7 +737,7 @@ function Stop-Driver {
 
 # Default configuration: neutral Xbox button map, matching profiles/Default.json. Game-specific bindings live in named profiles.
 $defaultButtonMap = [pscustomobject]@{ a=-1; b=-1; x=-1; y=-1; lb=-1; rb=-1; lt=-1; rt=-1; dpad_up=-1; dpad_down=-1; dpad_left=-1; dpad_right=-1; start=-1; back=-1; left_thumb=-1; right_thumb=-1; guide=-1 }
-$defaultConfig = [pscustomobject]@{ FullMm = '3.58'; DeadzoneMm = '0.15'; Socd = 'subtract'; BlockAnalogKeys = $true; TraceAxes = $false; RightStickEnabled = $true; ButtonMap = $defaultButtonMap; ForwardKey = 34; LeftKey = 49; BackwardKey = 50; RightKey = 51; RightStickForwardKey = 90; RightStickLeftKey = 88; RightStickBackwardKey = 89; RightStickRightKey = 91 }
+$defaultConfig = [pscustomobject]@{ FullMm = '3.58'; DeadzoneMm = '0.15'; Socd = 'subtract'; BlockAnalogKeys = $true; TraceAxes = $false; Curve = 'linear'; RightStickEnabled = $true; ButtonMap = $defaultButtonMap; ForwardKey = 34; LeftKey = 49; BackwardKey = 50; RightKey = 51; RightStickForwardKey = 90; RightStickLeftKey = 88; RightStickBackwardKey = 89; RightStickRightKey = 91 }
 Apply-Config $defaultConfig
 Refresh-Profiles
 Update-DriverBuildStatus

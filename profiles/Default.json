@@ -31,5 +31,6 @@
   "RightStickForwardKey": 90,
   "RightStickLeftKey": 88,
   "RightStickBackwardKey": 89,
-  "RightStickRightKey": 91
+  "RightStickRightKey": 91,
+  "Curve": "linear"
 }
