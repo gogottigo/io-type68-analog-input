@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, "publish/*"]
     tags: ["v*"]
+  create:
   workflow_dispatch:
     inputs:
       publish_release:
@@ -12,97 +13,92 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "Release tag to create (for example v0.5.4)"
+        description: "Release tag to create (for example v0.6.9)"
         required: false
         type: string
-        default: "v0.6.2"
+        default: "v0.6.9"
 
 permissions:
   contents: write
 
 jobs:
-  bootstrap-build:
+  windows-build:
     runs-on: windows-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Expand the original source archive
+      # The one-time source bootstrap lets this workflow import a complete source
+      # archive without sending dozens of individual GitHub contents updates. The workflow file itself is supplied by the release branch.
+      - name: Expand source payload when present
         id: bootstrap
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PayloadDir = Join-Path $env:GITHUB_WORKSPACE 'source-payload'
-          $zipPath = Join-Path $PayloadDir 'type68-control-center-v0.5.4-source.zip'
-
           if (-not (Test-Path $PayloadDir)) {
             if (Test-Path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml')) {
-              Write-Host 'Source tree already imported; running normal build.'
               "ready=true" >> $env:GITHUB_OUTPUT
             } else {
-              Write-Host 'Source archive has not been uploaded yet.'
               "ready=false" >> $env:GITHUB_OUTPUT
             }
             exit 0
           }
 
-          if (Test-Path $zipPath) {
-            $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
-            if ($actualHash -ne 'd442f563a033880085400880314e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
-              throw "Source archive SHA-256 mismatch: $actualHash"
-            }
-          } else {
-            $parts = @(Get-ChildItem -Path $PayloadDir -Filter 'chunk-*.b64' -File | Sort-Object Name)
-            if ($parts.Count -lt 20) {
-              Write-Host "Source archive is incomplete ($($parts.Count)/20 chunks); waiting for the complete payload."
-              "ready=false" >> $env:GITHUB_OUTPUT
-              exit 0
-            }
-            if ($parts.Count -ne 20) { throw "Expected 20 archive chunks, got $($parts.Count)." }
-            $encoded = ($parts | ForEach-Object { (Get-Content -Raw -Path $_.FullName).Trim() }) -join ''
-            $archiveBytes = [Convert]::FromBase64String($encoded)
-            if ($archiveBytes.Length -ne 77175) { throw "Unexpected source ZIP size: $($archiveBytes.Length)." }
-            [IO.File]::WriteAllBytes($zipPath, $archiveBytes)
-            $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
-            if ($actualHash -ne 'd442f563a033880085400880314e620f6ec1008b6a3eff7ec1a33ed7d3138447') {
-              throw "Source archive SHA-256 mismatch: $actualHash"
-            }
-          }
+          $parts = @(Get-ChildItem -Path $PayloadDir -Filter 'chunk-*.b64' -File | Sort-Object Name)
+          if ($parts.Count -ne 20) { throw "Expected 20 source delta archive chunks, got $($parts.Count)." }
+          $encoded = ($parts | ForEach-Object { (Get-Content -Raw -Path $_.FullName).Trim() }) -join ''
+          $archiveBytes = [Convert]::FromBase64String($encoded)
+          if ($archiveBytes.Length -ne 75506) { throw "Unexpected source delta archive size: $($archiveBytes.Length)." }
+          $archivePath = Join-Path $env:RUNNER_TEMP 'type68-v0.6.9-source.tar.gz'
+          [IO.File]::WriteAllBytes($archivePath, $archiveBytes)
+          $actualHash = (Get-FileHash -Algorithm SHA256 -Path $archivePath).Hash.ToLowerInvariant()
+          if ($actualHash -ne '1e55be8ffed00942ad9ce235be69ee63283d4148033a45446b3f549307d4dc37') { throw "Source delta archive SHA-256 mismatch: $actualHash" }
 
           $extractRoot = Join-Path $env:RUNNER_TEMP 'type68-source'
           if (Test-Path $extractRoot) { Remove-Item -Recurse -Force $extractRoot }
-          Expand-Archive -LiteralPath $zipPath -DestinationPath $extractRoot -Force
-          $sourceRoot = Join-Path $extractRoot 'type68-control-center-v0.5.4'
-          if (-not (Test-Path (Join-Path $sourceRoot 'Cargo.toml'))) { throw 'Cargo.toml not found in source archive.' }
-
-          Get-ChildItem -LiteralPath $sourceRoot -Force | Copy-Item -Destination $env:GITHUB_WORKSPACE -Recurse -Force
+          tar -xzf $archivePath -C $extractRoot
+          if ($LASTEXITCODE -ne 0) { throw "Source delta archive extraction failed: $LASTEXITCODE" }
+          $sourceRoot = Get-ChildItem -LiteralPath $extractRoot -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'Cargo.toml') } | Select-Object -First 1
+          if ($null -eq $sourceRoot) { throw 'Cargo.toml was not found in the source delta archive.' }
+          Get-ChildItem -LiteralPath $sourceRoot.FullName -Force | Copy-Item -Destination $env:GITHUB_WORKSPACE -Recurse -Force
           Remove-Item -Recurse -Force $PayloadDir
-          $oldPayload = Join-Path $env:GITHUB_WORKSPACE 'source-bundle'
-          if (Test-Path $oldPayload) { Remove-Item -Recurse -Force $oldPayload }
-          # Keep this bootstrap workflow in the repository. The Actions token
-          # is intentionally limited to contents:write and cannot push workflow changes.
-          # The source release workflow is installed separately after bootstrap.
-          $sourceReleaseWorkflow = Join-Path $env:GITHUB_WORKSPACE '.github/workflows/windows-release.yml'
-          if (Test-Path $sourceReleaseWorkflow) { Remove-Item -Force $sourceReleaseWorkflow }
 
-          cargo generate-lockfile
-          if ($LASTEXITCODE -ne 0) { throw "cargo generate-lockfile failed: $LASTEXITCODE" }
+          # Preserve the archive's lockfile. Generate one only for an older
+          # payload that does not contain Cargo.lock.
+          if (-not (Test-Path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock'))) {
+            cargo generate-lockfile
+            if ($LASTEXITCODE -ne 0) { throw "cargo generate-lockfile failed: $LASTEXITCODE" }
+          }
 
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
           git diff --cached --quiet
           if ($LASTEXITCODE -ne 0) {
-            git commit -m 'Bootstrap full v0.5.4 source tree'
+            git commit -m 'Publish Type68 Control Center v0.6.9 source'
             if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }
             git push origin HEAD:main
-            if ($LASTEXITCODE -ne 0) { throw 'git push failed.' }
+            if ($LASTEXITCODE -ne 0) { throw 'git push to main failed.' }
           }
-          Write-Host 'Source tree expanded, Cargo.lock generated, and bootstrap payload removed.'
           "ready=true" >> $env:GITHUB_OUTPUT
+
+      - name: Read package version
+        if: steps.bootstrap.outputs.ready == 'true'
+        id: version
+        shell: pwsh
+        run: |
+          $toml = Get-Content -Raw Cargo.toml
+          $match = [regex]::Match($toml, '(?m)^versions*=s*"([^"]+)"')
+          if (-not $match.Success) { throw 'Could not read package version from Cargo.toml.' }
+          $version = $match.Groups[1].Value
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
 
       - name: Run Rust tests
         if: steps.bootstrap.outputs.ready == 'true'
@@ -117,42 +113,41 @@ jobs:
         shell: pwsh
         run: ./package-windows.ps1
 
-      - name: Verify packaged launchers
+      - name: Verify packaged launchers and PowerShell syntax
         if: steps.bootstrap.outputs.ready == 'true'
         shell: pwsh
         run: |
-          $package = 'dist/Type68-ControlCenter-v0.6.2-win-x64'
+          $package = "dist/Type68-ControlCenter-v${{ steps.version.outputs.version }}-win-x64"
           if (-not (Test-Path "$package/Type68-ControlCenter.exe")) { throw 'GUI launcher is missing from package.' }
           if (-not (Test-Path "$package/Type68-ControlCenter.ps1")) { throw 'WPF interface script is missing from package.' }
           if (-not (Test-Path "$package/target/release/type68-driver.exe")) { throw 'Driver backend is missing from package.' }
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$package/Type68-ControlCenter.ps1").Path, [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) { $parseErrors | Format-List *; throw 'PowerShell syntax validation failed.' }
 
-      - name: Smoke-test PowerShell and WPF initialization
+      - name: Smoke-test WPF initialization
         if: steps.bootstrap.outputs.ready == 'true'
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $scriptPath = (Resolve-Path 'dist/Type68-ControlCenter-v0.6.2-win-x64/Type68-ControlCenter.ps1').Path
-          $tokens = $null
-          $parseErrors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors) | Out-Null
-          if ($parseErrors.Count -gt 0) {
-            $parseErrors | Format-List *
-            throw 'PowerShell syntax validation failed.'
-          }
+          $package = "dist/Type68-ControlCenter-v${{ steps.version.outputs.version }}-win-x64"
+          $scriptPath = (Resolve-Path "$package/Type68-ControlCenter.ps1").Path
           $env:TYPE68_SMOKE_TEST = '1'
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File $scriptPath
           $exitCode = $LASTEXITCODE
           Remove-Item Env:\TYPE68_SMOKE_TEST -ErrorAction SilentlyContinue
           if ($exitCode -ne 0) { throw "WPF initialization smoke test failed with exit code $exitCode." }
+
       - name: Upload ready-to-extract Windows folder
         if: steps.bootstrap.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: Type68-ControlCenter-v0.6.2-win-x64
-          path: dist/Type68-ControlCenter-v0.6.2-win-x64/
+          name: Type68-ControlCenter-v${{ steps.version.outputs.version }}-win-x64
+          path: dist/Type68-ControlCenter-v${{ steps.version.outputs.version }}-win-x64/
           if-no-files-found: error
           compression-level: 0
-      - name: Resolve release tag
+
+      - name: Resolve release metadata
         id: release-meta
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/publish/') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
         shell: pwsh
@@ -160,16 +155,14 @@ jobs:
           REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           $tag = $env:REQUESTED_RELEASE_TAG
-          if ([string]::IsNullOrWhiteSpace($tag)) {
-            if ($env:GITHUB_REF -like 'refs/tags/*') {
-              $tag = $env:GITHUB_REF_NAME
-            } elseif ($env:GITHUB_REF -like 'refs/heads/publish/*') {
-              $tag = $env:GITHUB_REF_NAME.Substring('publish/'.Length)
-            } else {
-              $tag = 'v0.6.2'
-            }
-          }
+          if ([string]::IsNullOrWhiteSpace($tag) -or $tag -eq 'v0.6.9') { $tag = '${{ steps.version.outputs.tag }}' }
+          if ($env:GITHUB_REF -like 'refs/tags/*') { $tag = $env:GITHUB_REF_NAME }
+          if ($env:GITHUB_REF -like 'refs/heads/publish/*') { $tag = $env:GITHUB_REF_NAME.Substring('publish/'.Length) }
+          $version = $tag.TrimStart('v')
+          $body = "CHANGELOG-v$version-RU.md"
+          if (-not (Test-Path $body)) { throw "Release notes not found: $body" }
           "tag=$tag" >> $env:GITHUB_OUTPUT
+          "body=$body" >> $env:GITHUB_OUTPUT
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/publish/') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
@@ -178,7 +171,7 @@ jobs:
           tag_name: ${{ steps.release-meta.outputs.tag }}
           target_commitish: main
           name: Type68 Control Center ${{ steps.release-meta.outputs.tag }}
-          body_path: CHANGELOG-v0.6.2-RU.md
+          body_path: ${{ steps.release-meta.outputs.body }}
           files: dist/*.zip
           prerelease: true
           fail_on_unmatched_files: true
